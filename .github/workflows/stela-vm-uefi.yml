@@ -46,7 +46,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang lld llvm make gcc pkg-config \
-            qemu-system-x86 qemu-efi-amd64 ovmf mtools dosfstools \
+            qemu-system-x86 ovmf mtools dosfstools \
             git curl ca-certificates python3
 
       - name: Install pinned Rust toolchain and UEFI target
