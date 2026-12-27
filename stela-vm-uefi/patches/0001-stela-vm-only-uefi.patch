@@ -1,0 +1,77 @@
+diff --git a/crates/stela-boot/Cargo.toml b/crates/stela-boot/Cargo.toml
+index f69e2bb..317d777 100644
+--- a/crates/stela-boot/Cargo.toml
++++ b/crates/stela-boot/Cargo.toml
+@@ -28,11 +28,20 @@ test = false
+ [workspace]
+ 
+ [features]
+-default = []
++default = ["nouveau"]
++# VM-only image: standard UEFI guest boot (`--system`) only.  Bare-metal
++# installers, host checks, storage checks and the physical GPU stack
++# (nouveau/NVK/amdgpu) are left out of this UEFI build.  Build with
++# `--no-default-features --features vm` and publish it as
++# `\EFI\BOOT\BOOTX64.EFI` (or `\EFI\stela\stela-vm.efi`).
++vm = []
++# Physical NVIDIA GPU stack (nouveau's NVKM port).  Default, so offline /
++# bare-metal Stela images keep the upstream behaviour.
++nouveau = ["stela-drivers/nouveau-port"]
+ diagnostics = ["stela-drivers/irq-diagnostics"]
+ native-profile = ["stela-soc/native-profile", "stela-engine/native-profile"]
+ # NVK, NIR and NAK in the image, from `cargo xtask gpu nvk`.
+-nvk = ["dep:stela-mesa", "stela-drivers/metal-linked"]
++nvk = ["dep:stela-mesa", "stela-drivers/metal-linked", "nouveau"]
+ # amdgpu in the image's Linux environment, for the AMD GPUs its table holds.
+ amdgpu = ["stela-drivers/amdgpu-port", "stela-loader/amdgpu-port"]
+ # amdgpu with RADV, NIR and ACO among the Mesa drivers `cargo xtask gpu nvk`
+@@ -52,7 +61,7 @@ stela-tls = { path = "../stela-tls" }
+ stela-formats = { path = "../stela-formats", default-features = false }
+ uefi = { version = "0.41", default-features = false, features = ["alloc"] }
+ stela-boot-core = { path = "../stela-boot-core", features = ["native-acpi"] }
+-stela-drivers = { path = "../stela-drivers", features = ["native-acpi", "nouveau-port"] }
++stela-drivers = { path = "../stela-drivers", features = ["native-acpi"] }
+ stela-soc = { path = "../stela-soc", default-features = false }
+ stela-mesa = { path = "../stela-mesa", optional = true }
+ stela-runtime = { path = "../stela-runtime", default-features = false }
+diff --git a/crates/stela-boot/src/main.rs b/crates/stela-boot/src/main.rs
+index 69d8744..4de20a7 100644
+--- a/crates/stela-boot/src/main.rs
++++ b/crates/stela-boot/src/main.rs
+@@ -273,6 +273,10 @@ fn main() -> Status {
+         "STELA UEFI MOUNT version={}\n",
+         env!("CARGO_PKG_VERSION")
+     ));
++    #[cfg(feature = "vm")]
++    output::arguments(format_args!(
++        "STELA VM-ONLY UEFI: standard UEFI guest boot; bare-metal installers, host checks, storage checks and physical GPU drivers are disabled\n"
++    ));
+     stela_runtime::pc::acpi::on_checksum_fault(acpi_checksum_fault);
+     if !serial::present() {
+         output::arguments(format_args!(
+@@ -308,9 +312,12 @@ fn main() -> Status {
+         stop_record::tell_unfinished(log.0, carried);
+     }
+     output::arguments(format_args!("{}", host_identity()));
++    #[cfg(not(feature = "vm"))]
+     if let Some(line) = previous_reset() {
+         output::arguments(format_args!("{line}"));
+     }
++    #[cfg(feature = "vm")]
++    let _ = previous_reset;
+     if output::hypervisor_exit_port() {
+         output::arguments(format_args!(
+             "HOST hypervisor present: stop codes also go to its exit port\n"
+@@ -329,6 +336,12 @@ fn main() -> Status {
+         host_firmware::read(&mut firmware_root).unwrap_or_else(|e| output::fatal(e));
+     drop(firmware_root);
+     let options = firmware::options(&mut volume).unwrap_or_else(|e| output::fatal(e));
++    #[cfg(feature = "vm")]
++    if !options.starts_with(b"--system") {
++        output::fatal(
++            "stela-vm: only the --system guest boot is supported; bare-metal install, host-check and storage-check paths are not built into this VM-only UEFI image",
++        );
++    }
+     // What this start changes on a PC disk is pending until Stela's own
+     // drivers run: before the firmware exits, a PC disk is only read.
+     let mut pending = stela_runtime::pc::disk_writes::Pending::default();

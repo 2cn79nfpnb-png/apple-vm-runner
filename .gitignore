@@ -1,0 +1,8 @@
+work/
+nvbridge/target/
+target/
+*.tar.gz
+*.img
+*.efi
+.DS_Store
+__pycache__/

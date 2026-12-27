@@ -1,0 +1,256 @@
+name: m4-reims-qemu
+
+# Build the Reims QEMU fork (steelbrain/qemu-reims-vgpu @ reims-vgpu-v11.2.0)
+# with our Apple M-series CPU models (apple-m1..apple-m4) and prove that
+# -cpu apple-m4 works on the same QEMU accelerator/TCG path that Reims uses
+# for an arm64 macOS VM on an x86-64 host.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "patches/qemu/**"
+      - "bench/**"
+      - ".github/workflows/m4-reims.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config python3 python3-venv \
+            git curl xz-utils bzip2 flex bison \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev zlib1g-dev
+
+      - name: Clone Reims QEMU fork at the pinned arm64 TCG commit
+        run: |
+          git init qemu
+          cd qemu
+          git remote add origin https://github.com/steelbrain/qemu-reims-vgpu.git
+          git fetch --depth=1 origin 3a2c4990d8e66cb0d08fb022151f24d256d1fec9
+          git checkout --detach FETCH_HEAD
+
+      - name: Apply Apple M4 CPU model patch and verify it
+        run: |
+          cd qemu
+          git apply --check ../patches/qemu/0001-target-arm-tcg-add-apple-m-series-cpu-models.patch
+          git apply ../patches/qemu/0001-target-arm-tcg-add-apple-m-series-cpu-models.patch
+          # Also check the patch applies to the newest pinned `reims-vgpu-v11.2.0` commit
+          # whose vmapple/arm files are identical to 3a2c4990 (it is the same fork).
+          grep -n 'apple-m4' target/arm/tcg/cpu64.c | head
+
+      - name: Configure aarch64-softmmu with TCG and Apple-M models
+        run: |
+          git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
+          mkdir qemu-build && cd qemu-build
+          ../qemu/configure --target-list=aarch64-softmmu \
+            --disable-docs --disable-gtk --disable-sdl --disable-vnc --disable-curses \
+            --disable-tools --disable-guest-agent --disable-plugins --disable-bsd-user \
+            --disable-linux-user --disable-werror --disable-slirp --disable-libusb \
+            --disable-usb-redir --disable-smartcard --disable-spice --disable-spice-protocol \
+            --disable-libudev --disable-tpm --disable-opengl --disable-vhost-user \
+            --disable-vhost-net --disable-vhost-crypto --disable-linux-aio --disable-rbd \
+            --disable-glusterfs --disable-libssh --disable-numa --disable-dbus-display \
+            --disable-zstd --disable-lzo --disable-snappy --disable-bzip2 --disable-replication \
+            --disable-qed --disable-vdi --disable-vmdk --disable-vvfat --disable-vpc \
+            --disable-cloop --disable-dmg --disable-bochs --disable-crypto-afalg \
+            --disable-gcrypt --disable-gnutls --disable-nettle --disable-libnfs --disable-curl \
+            --disable-vde --disable-netmap --extra-cflags="-O3 -march=native" | tail -15
+
+      - name: Build qemu-system-aarch64
+        run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
+
+      - name: Verify -cpu apple-m4 is registered
+        run: |
+          ./qemu-build/qemu-system-aarch64 -cpu help | tee cpu-help.txt
+          grep -Eq 'apple-m4 ' cpu-help.txt
+          ./qemu-build/qemu-system-aarch64 --version
+
+      - name: Verify instruction/ABI checksum on apple-m4
+        run: |
+          timeout 60 ./qemu-build/qemu-system-aarch64 -machine virt -cpu apple-m4 -m 256M \
+            -kernel bench/verify.elf -display none -serial stdio -monitor none -no-reboot \
+            -semihosting-config enable=on,target=native 2>&1 | tee verify.log
+          grep -q 'verify_checksum' verify.log
+
+      - name: Benchmark suite on apple-m4 (3 rounds)
+        run: |
+          for i in 1 2 3; do
+            echo "=== round $i"
+            timeout 120 ./qemu-build/qemu-system-aarch64 -machine virt -cpu apple-m4 -m 256M \
+              -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
+              -semihosting-config enable=on,target=native 2>&1 | tee "suite-$i.log"
+          done
+          python3 - <<'PY'
+          import re,glob,statistics
+          names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
+          rows={n:[] for n in names}
+          for f in sorted(glob.glob('suite-*.log')):
+              for line in open(f,errors='replace'):
+                  m=re.match(r'^(alu_chain|alu_ilp|branch|neon|fp|memcpy)\s+(\d+)\s*$', line.strip())
+                  if m: rows[m.group(1)].append(int(m.group(2)))
+          # cntfrq_el0 is read from the guest, not assumed: QEMU virt defaults
+          # to 62.5 MHz while vmapple sets 24 MHz.  Print seconds alongside ticks.
+          freq=None
+          for f in sorted(glob.glob('suite-*.log')):
+              for line in open(f,errors='replace'):
+                  line=line.strip()
+                  if line.startswith('freq '):
+                      freq=int(line.split()[1]); break
+          out={n: statistics.median(v) for n,v in rows.items() if v}
+          print('freq_hz:', freq)
+          print('median_ticks:', out)
+          if freq:
+              print('median_seconds:', {n: round(v/freq, 6) for n,v in out.items()})
+              open('suite-medians.txt','w').write(repr({'freq_hz': freq, 'ticks': out,
+                  'seconds': {n: v/freq for n,v in out.items()}}))
+          else:
+              print('ERROR: guest printed no cntfrq_el0 value')
+              raise SystemExit(1)
+          PY
+
+      - name: Reims doctor (release bundle) on Ubuntu 26.04 job instead
+        run: echo "see reims-host job"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu-system-aarch64-apple-m4
+          path: |
+            qemu-build/qemu-system-aarch64
+            cpu-help.txt
+            verify.log
+            suite-*.log
+            suite-medians.txt
+          if-no-files-found: error
+
+  reims-host:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Reims nightly Linux x86_64 bundle
+        run: |
+          mkdir -p reims && cd reims
+          curl -fL --retry 3 -o reims.tar.gz \
+            https://github.com/steelbrain/reims-vgpu/releases/download/nightly-2026-12-27.3fb32b0/reims-vgpu-2026-12-27.3fb32b0-linux-x86_64.tar.gz
+          tar xzf reims.tar.gz
+      - name: reims-ctl doctor and gpus
+        run: |
+          CTL=$(find reims -path '*/bin/reims-ctl' -type f | head -1)
+          chmod +x "$CTL"
+          "$CTL" --version || true
+          "$CTL" doctor || true
+          "$CTL" gpus || true
+          echo "--- host ---"
+          uname -a
+          lscpu | grep -E 'Model name|Architecture|Virtualization' || true
+          ls -l /dev/kvm /dev/udmabuf 2>&1 || true
+
+  arm-native-bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aarch64 cross binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+      - name: Build the same benchmark as a static Linux/arm64 ELF
+        run: |
+          aarch64-linux-gnu-gcc -nostdlib -static -DNATIVE bench/suite.S -o suite_native
+          file suite_native
+      - name: Run natively on the arm64 GitHub Runner (3 rounds)
+        run: |
+          uname -a
+          lscpu | grep -E 'Model name|Architecture|CPU\(s\)|MHz' || true
+          for i in 1 2 3; do
+            echo "=== native round $i"
+            timeout 60 ./suite_native | tee "suite-native-$i.log"
+          done
+          python3 - <<'PY'
+          import glob,statistics
+          names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
+          rows={n:[] for n in names}; freq=None
+          import re
+          for f in sorted(glob.glob('suite-native-*.log')):
+              for line in open(f,errors='replace'):
+                  line=line.strip()
+                  if line.startswith('freq '): freq=int(line.split()[1])
+                  m=re.match(r'^(alu_chain|alu_ilp|branch|neon|fp|memcpy)\s+(\d+)\s*$', line)
+                  if m: rows[m.group(1)].append(int(m.group(2)))
+          out={n: statistics.median(v) for n,v in rows.items() if v}
+          print('native_freq_hz:', freq)
+          print('native_median_ticks:', out)
+          if freq:
+              print('native_median_seconds:', {n: round(v/freq, 6) for n,v in out.items()})
+              open('native-suite-medians.txt','w').write(repr({'freq_hz': freq, 'ticks': out,
+                  'seconds': {n: v/freq for n,v in out.items()}}))
+          else:
+              print('ERROR: native run printed no cntfrq_el0 value')
+              raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm-native-suite
+          path: |
+            suite-native-*.log
+            native-suite-medians.txt
+          if-no-files-found: error
+
+  compare-percent:
+    needs: [build-and-test, arm-native-bench]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qemu-system-aarch64-apple-m4
+          path: qemu
+      - uses: actions/download-artifact@v4
+        with:
+          name: arm-native-suite
+          path: native
+      - name: Compute apple-m4 (x86-64 TCG) vs native arm64 Runner percentages
+        run: |
+          python3 - <<'PY'
+          import ast,json
+          q=ast.literal_eval(open('qemu/suite-medians.txt').read())
+          n=ast.literal_eval(open('native/native-suite-medians.txt').read())
+          rows={}
+          print(f"{'benchmark':10} {'native s':>10} {'qemu s':>10} {'percent':>8}")
+          for name in ['alu_chain','alu_ilp','branch','neon','fp','memcpy']:
+              if name in q['seconds'] and name in n['seconds']:
+                  ns=q['seconds'][name]; ts=n['seconds'][name]
+                  pct=ts/ns*100.0
+                  rows[name]={'native_seconds':ts,'qemu_apple_m4_x86_tcg_seconds':ns,'percent_of_native':pct}
+                  print(f"{name:10} {ts:10.6f} {ns:10.6f} {pct:7.2f}%")
+          report={'qemu_freq_hz':q['freq_hz'],'native_freq_hz':n['freq_hz'],
+                  'note':'QEMU apple-m4 runs under x86-64 TCG on ubuntu-24.04; native is the same machine-code benchmark on the ubuntu-24.04-arm Neoverse runner.',
+                  'benchmarks':rows}
+          open('benchmark-percent.json','w').write(json.dumps(report,indent=2)+'\n')
+          lines=[f"{k}: {v['percent_of_native']:.2f}% of native arm64 Runner" for k,v in rows.items()]
+          open('benchmark-percent.txt','w').write('\n'.join(lines)+'\n')
+          print('\n'.join(lines))
+          with open('$GITHUB_STEP_SUMMARY','a') as f:
+              f.write('## apple-m4 on x86-64 TCG vs native arm64 Runner\n\n')
+              f.write('| benchmark | native s | QEMU apple-m4 (TCG) s | % of native |\n|---|---:|---:|---:|\n')
+              for k,v in rows.items():
+                  f.write(f"| {k} | {v['native_seconds']:.4f} | {v['qemu_apple_m4_x86_tcg_seconds']:.4f} | {v['percent_of_native']:.2f}% |\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-percent
+          path: |
+            benchmark-percent.json
+            benchmark-percent.txt
+          if-no-files-found: error

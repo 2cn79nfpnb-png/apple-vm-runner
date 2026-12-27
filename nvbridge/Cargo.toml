@@ -1,0 +1,10 @@
+[package]
+name = "nvbridge"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "NVIDIA Vulkan/CUDA acceleration bridge and verifier for Reims vGPU"
+
+[dependencies]
+ash = "0.38"
+libloading = "0.8"

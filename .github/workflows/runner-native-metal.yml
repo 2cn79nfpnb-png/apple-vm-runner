@@ -1,0 +1,51 @@
+name: runner-native-metal
+
+# Runner-side proof of the "native Apple GPU" path: on GitHub's macos-15
+# runner (Apple M1 Virtual + Apple Paravirtual Metal device), run the same
+# AArch64 predecoder/benchmark on Metal and record the native host baseline.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "gpu-tcg/**"
+      - "bench/**"
+      - ".github/workflows/runner-native-metal.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  native-metal:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner hardware + Metal + HVF capability
+        run: |
+          sw_vers
+          uname -a
+          sysctl -n machdep.cpu.brand_string hw.model hw.ncpu hw.memsize
+          echo "kern.hv_support=$(sysctl -n kern.hv_support 2>/dev/null || echo N/A)"
+          echo "hv_vmm_present=$(sysctl -n hv_vmm_present 2>/dev/null || echo N/A)"
+          system_profiler SPDisplaysDataType | head -30
+          xcrun -sdk macosx metal --version | head -2
+      - name: Build and run Metal AArch64 predecoder benchmark
+        run: |
+          clang -O3 -march=native -o cpu_bench gpu-tcg/cpu_bench.c
+          clang -O3 -march=native -fobjc-arc -framework Foundation -framework Metal -o metal_bench gpu-tcg/metal_bench.m
+          ./cpu_bench bench/suite_qemu.elf | tee cpu_bench.log
+          ./metal_bench bench/suite_qemu.elf | tee metal_bench.log
+          grep -q 'VERIFY' metal_bench.log
+          grep -q 'mismatches=0' metal_bench.log
+      - name: Native arm64 CPU benchmark (clang)
+        run: |
+          clang -O3 -march=native -o native_bench bench/native_bench.c
+          for i in 1 2 3; do echo "--- native run $i"; ./native_bench; done | tee native_bench.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-native-metal-results
+          path: |
+            cpu_bench.log
+            metal_bench.log
+            native_bench.log
