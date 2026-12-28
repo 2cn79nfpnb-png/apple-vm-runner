@@ -104,7 +104,7 @@ jobs:
           cargo xtask boot run \
             --image "$PWD/../dist/stela-vm.efi" \
             --output "$PWD/target/stela-vm-boot" \
-            --timeout 300 2>&1 | tee ../dist/stela-vm-boot.log
+            --timeout 120 2>&1 | tee ../dist/stela-vm-boot.log
           cp target/stela-vm-boot/serial.log ../dist/stela-vm-boot-serial.log 2>/dev/null || true
           grep -q 'STELA VM-ONLY UEFI' ../dist/stela-vm-boot-serial.log
           grep -q 'STORAGE CHECK END' ../dist/stela-vm-boot-serial.log || true
