@@ -218,7 +218,7 @@ jobs:
       - name: Compute apple-m4 (x86-64 TCG) vs native arm64 Runner percentages
         run: |
           python3 - <<'PY'
-          import ast,json
+          import ast,json,math
           q=ast.literal_eval(open('qemu/suite-medians.txt').read())
           n=ast.literal_eval(open('native/native-suite-medians.txt').read())
           rows={}
@@ -229,11 +229,20 @@ jobs:
                   pct=ts/ns*100.0
                   rows[name]={'native_seconds':ts,'qemu_apple_m4_x86_tcg_seconds':ns,'percent_of_native':pct}
                   print(f"{name:10} {ts:10.6f} {ns:10.6f} {pct:7.2f}%")
+          pcts={k:v['percent_of_native'] for k,v in rows.items()}
+          geomean=math.exp(sum(math.log(x) for x in pcts.values())/len(pcts))
+          mean=sum(pcts.values())/len(pcts)
+          above50=sorted([k for k,v in pcts.items() if v>=50.0])
+          summary={'geometric_mean_percent':geomean,'arithmetic_mean_percent':mean,
+                   'benchmarks_at_or_above_50_percent':above50}
           report={'qemu_freq_hz':q['freq_hz'],'native_freq_hz':n['freq_hz'],
-                  'note':'QEMU apple-m4 runs under x86-64 TCG on ubuntu-24.04; native is the same machine-code benchmark on the ubuntu-24.04-arm Neoverse runner.',
-                  'benchmarks':rows}
+                  'note':'QEMU apple-m4 runs under x86-64 TCG on ubuntu-24.04; native is the same machine-code benchmark on the ubuntu-24.04-arm Neoverse runner. Pure TCG on x86-64 cannot meet 50% overall; see docs/performance.md.',
+                  'summary':summary,'benchmarks':rows}
           open('benchmark-percent.json','w').write(json.dumps(report,indent=2)+'\n')
           lines=[f"{k}: {v['percent_of_native']:.2f}% of native arm64 Runner" for k,v in rows.items()]
+          lines.append(f"geometric_mean: {geomean:.2f}%")
+          lines.append(f"arithmetic_mean: {mean:.2f}%")
+          lines.append(f"benchmarks_at_or_above_50_percent: {', '.join(above50) or 'none'}")
           open('benchmark-percent.txt','w').write('\n'.join(lines)+'\n')
           print('\n'.join(lines))
           with open('$GITHUB_STEP_SUMMARY','a') as f:
@@ -241,6 +250,7 @@ jobs:
               f.write('| benchmark | native s | QEMU apple-m4 (TCG) s | % of native |\n|---|---:|---:|---:|\n')
               for k,v in rows.items():
                   f.write(f"| {k} | {v['native_seconds']:.4f} | {v['qemu_apple_m4_x86_tcg_seconds']:.4f} | {v['percent_of_native']:.2f}% |\n")
+              f.write(f"\nGeometric mean: **{geomean:.2f}%**; arithmetic mean: {mean:.2f}%; at/above 50%: {', '.join(above50) or 'none'}.\n")
           PY
       - uses: actions/upload-artifact@v4
         with:

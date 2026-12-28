@@ -1,0 +1,34 @@
+name: installer-dryrun
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/**"
+      - "nvbridge/**"
+      - ".github/workflows/installer-dryrun.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  dryrun:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build nvbridge (for real CLI smoke + apply --dry-run)
+        uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --release --manifest-path nvbridge/Cargo.toml
+          ./nvbridge/target/release/nvbridge version
+          ./nvbridge/target/release/nvbridge probe || true
+          ./nvbridge/target/release/nvbridge apply test-vm --dry-run || true
+      - name: Installer end-to-end dry run with mock reims-ctl
+        run: |
+          bash scripts/test-install-dryrun.sh | tee dryrun.log
+          grep -q DRYRUN_OK dryrun.log
+      - name: Shell syntax
+        run: |
+          bash -n scripts/install-reims-macos.sh
+          bash -n scripts/test-install-dryrun.sh
