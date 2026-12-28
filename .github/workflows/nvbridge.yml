@@ -22,17 +22,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libvulkan1 mesa-vulkan-drivers vulkan-tools
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build nvbridge
-        run: cargo build --release --manifest-path nvbridge/Cargo.toml
+      - name: Build and unit-test nvbridge
+        run: |
+          cargo build --release --manifest-path nvbridge/Cargo.toml
+          cargo test --release --manifest-path nvbridge/Cargo.toml
       - name: Probe (expect CPU lavapipe device, NVIDIA unavailable on runner)
         run: |
           ./nvbridge/target/release/nvbridge version
           ./nvbridge/target/release/nvbridge probe | tee probe.txt
           ./nvbridge/target/release/nvbridge cuda-bench | tee cuda.txt
-          ./nvbridge/target/release/nvbridge plan testvm > plan.txt 2>&1 || true
+          ./nvbridge/target/release/nvbridge plan testvm > plan.txt 2>&1
           cat plan.txt
           grep -q 'vulkan_devices: [1-9]' probe.txt
-          grep -q 'nvidia_vulkan:' probe.txt
+          grep -q 'nvidia_vulkan: unavailable' probe.txt
           grep -q 'cuda_bench: unavailable' cuda.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -46,12 +48,13 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build nvbridge.exe
-        run: cargo build --release --manifest-path nvbridge/Cargo.toml
+      - name: Build and unit-test nvbridge.exe
+        run: |
+          cargo build --release --manifest-path nvbridge/Cargo.toml
+          cargo test --release --manifest-path nvbridge/Cargo.toml
       - name: Smoke test
         run: |
           .\nvbridge\target\release\nvbridge.exe version

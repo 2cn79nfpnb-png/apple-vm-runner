@@ -16,7 +16,7 @@
 | `.github/workflows/m4-reims.yml` | 在 `ubuntu-24.04` 构建打过补丁的 QEMU，校验 `-cpu help`、跑 `verify.elf`，并用同一份 ARM64 基准对比 `ubuntu-24.04-arm` 原生 Runner 的百分比 |
 | `.github/workflows/runner-native-metal.yml` | 在 `macos-15`（Apple M1 Virtual，Apple Paravirtual Metal）上跑 Metal AArch64 预解码器基准与原生 CPU 基准 |
 | `gpu-tcg/` | Metal 预解码器原型（100 万条指令 0 差异；批量吞吐约为 CPU 解释的 7.7×） |
-| `nvbridge/` | Rust 编写：枚举 Vulkan 设备、优先选 discrete NVIDIA、探测 CUDA/NVDEC/NVENC、执行 CUDA PTX 基准；`probe` / `plan` / `apply` / `cuda-bench` |
+| `nvbridge/` | Rust 编写：枚举 Vulkan 设备、优先选 discrete NVIDIA、探测 CUDA、执行 CUDA PTX 基准；`probe` / `plan` / `apply` / `cuda-bench`。NVDEC/NVENC 视频路径由 Reims 自身提供，nvbridge 不探测 |
 | `.github/workflows/nvbridge.yml` | 在 Ubuntu/Windows Runner 构建并做无 GPU 降级自测 |
 | `stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch` | 给 Stambha 的 `stela-boot` 增加 `vm` feature，把 `nouveau-port` 拆成可选 `nouveau`，VM 模式拒绝裸机安装/检查选项并跳过裸机复位原因读取 |
 | `.github/workflows/stela-vm-uefi.yml` | 构建 `stela-vm.efi`，打包标准 UEFI FAT 镜像，OVMF 下用 `--system` 测试内核启动验证（run 52292711654 通过，`scenario.passed=true`） |
@@ -29,13 +29,15 @@
 # 1) 在支持的 Linux 主机（推荐 arm64 + KVM；x86-64 走 TCG 会慢）
 ./scripts/install-reims-macos.sh --ipsw /path/to/UniversalMac.ipsw --vm macos-m4 --headless
 
-# 2) 已有 Reims：只把 GPU 与 M4 CPU 接到 VM 上
-./dist/nvbridge probe
-./dist/nvbridge apply macos-m4
-./dist/nvbridge cuda-bench
+# 2) 已有 Reims：只把 GPU 与 CPU 配置接到 VM 上
+#    Release 资产名带架构/glibc 后缀；glibc < 2.39（如 Ubuntu 22.04）用 -glibc235 版。
+NVB="${NVB:-./dist/nvbridge-linux-x86_64-glibc235}"   # 24.04+ 可用 nvbridge-linux-x86_64
+"$NVB" probe
+"$NVB" apply macos-m4
+"$NVB" cuda-bench
 
 # 3) 看计划执行的设置（不实际改 VM）
-./dist/nvbridge plan macos-m4
+"$NVB" plan macos-m4
 ```
 
 详细说明见 [docs/performance.md](docs/performance.md)、[docs/performance-results.md](docs/performance-results.md)、[docs/architecture.md](docs/architecture.md)、[docs/install.md](docs/install.md)。

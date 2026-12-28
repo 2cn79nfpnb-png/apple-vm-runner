@@ -11,7 +11,6 @@
 //!   3. optionally runs a CUDA driver-API compute microbenchmark (PTX JIT
 //!      through libcuda, so no NVCC is required) to prove that the NVIDIA
 //!      compute stack is live on the host;
-//!   4. reports NVDEC/NVENC readiness used by Reims's video zero-copy path.
 //!
 //! No NVIDIA library is linked at build time: Vulkan is loaded by `ash`, and
 //! CUDA is opened with `libloading`, so this binary builds and runs on a host
@@ -43,9 +42,13 @@ struct Gpu {
     icd: Option<String>,
 }
 
+fn icd_list_separator() -> char {
+    if cfg!(windows) { ';' } else { ':' }
+}
+
 fn nvidia_icd_path() -> Option<String> {
     if let Ok(p) = std::env::var("VK_ICD_FILENAMES").or_else(|_| std::env::var("VK_DRIVER_FILES")) {
-        for piece in p.split(':') {
+        for piece in p.split(icd_list_separator()) {
             let low = piece.to_ascii_lowercase();
             if low.contains("nvidia") {
                 return Some(piece.to_string());
@@ -74,16 +77,26 @@ fn nvidia_icd_path() -> Option<String> {
 }
 
 fn driver_name(id: u32) -> String {
-    // VkDriverId values worth naming.  10 = NVIDIA proprietary.
-    match id {
-        10 => "NVIDIA".into(),
-        1 => "AMD proprietary".into(),
-        3 => "Intel proprietary".into(),
-        4 => "Mesa RADV".into(),
-        7 => "Mesa lavapipe".into(),
-        8 => "NVK (Mesa)".into(),
-        18 => "Mesa NVK".into(),
-        _ => format!("driver-id-{id}"),
+    // VkDriverId values from the Vulkan specification (ash::vk::DriverId).
+    // Do not hand-number these: e.g. 4 is NVIDIA_PROPRIETARY, 13 is MESA_LLVMPIPE.
+    use ash::vk::DriverId;
+    let id = id as i32;
+    if id == DriverId::NVIDIA_PROPRIETARY.as_raw() {
+        "NVIDIA".into()
+    } else if id == DriverId::AMD_PROPRIETARY.as_raw() {
+        "AMD proprietary".into()
+    } else if id == DriverId::MESA_RADV.as_raw() {
+        "Mesa RADV".into()
+    } else if id == DriverId::MESA_LLVMPIPE.as_raw() {
+        "Mesa lavapipe".into()
+    } else if id == DriverId::INTEL_PROPRIETARY_WINDOWS.as_raw()
+        || id == DriverId::INTEL_OPEN_SOURCE_MESA.as_raw()
+    {
+        "Intel".into()
+    } else if id == DriverId::MOLTENVK.as_raw() {
+        "MoltenVK".into()
+    } else {
+        format!("driver-id-{id}")
     }
 }
 
@@ -189,7 +202,8 @@ fn query_vulkan() -> Result<Vec<Gpu>, String> {
 }
 
 fn choose_nvidia(gpus: &[Gpu]) -> Option<&Gpu> {
-    // Respect an explicit nvbridge override first.
+    // Respect an explicit nvbridge override first, but never let it select a
+    // non-NVIDIA device: callers treat any Some() result as NVIDIA.
     if let Ok(sel) = std::env::var("NVBRIDGE_GPU") {
         let sel = sel.trim().to_ascii_lowercase();
         if let Some(g) = gpus.iter().find(|g| {
@@ -197,7 +211,13 @@ fn choose_nvidia(gpus: &[Gpu]) -> Option<&Gpu> {
                 || format!("{:04x}:{:04x}", g.vendor_id, g.device_id) == sel
                 || g.pci.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&sel))
         }) {
-            return Some(g);
+            if g.vendor_id == NVIDIA_VENDOR {
+                return Some(g);
+            }
+            eprintln!(
+                "nvbridge: NVBRIDGE_GPU={:?} matched non-NVIDIA device {:?} (vendor 0x{:04x}); ignoring",
+                sel, g.name, g.vendor_id
+            );
         }
     }
     gpus.iter()
@@ -785,4 +805,25 @@ fn main() {
         _ => usage(),
     };
     std::process::exit(code);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_names_follow_vulkan_spec() {
+        assert_eq!(driver_name(vk::DriverId::NVIDIA_PROPRIETARY.as_raw() as u32), "NVIDIA");
+        assert_eq!(driver_name(vk::DriverId::MESA_LLVMPIPE.as_raw() as u32), "Mesa lavapipe");
+        assert_eq!(driver_name(vk::DriverId::MESA_RADV.as_raw() as u32), "Mesa RADV");
+        assert_eq!(driver_name(vk::DriverId::AMD_PROPRIETARY.as_raw() as u32), "AMD proprietary");
+    }
+
+    #[test]
+    fn icd_separator_is_platform_specific() {
+        if cfg!(windows) {
+            assert_eq!(icd_list_separator(), ';');
+        } else {
+            assert_eq!(icd_list_separator(), ':');
+        }
+    }
 }

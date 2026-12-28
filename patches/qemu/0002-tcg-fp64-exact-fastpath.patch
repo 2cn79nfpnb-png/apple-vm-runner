@@ -1,0 +1,66 @@
+--- a/fpu/softfloat.c
++++ b/fpu/softfloat.c
+@@ -2109,9 +2109,63 @@
+     return float32_addsub(a, b, s, hard_f32_sub, soft_f32_sub);
+ }
+ 
++/*
++ * Fast path for exact double-precision additions under round-to-nearest-even.
++ *
++ * QEMU's existing hardfloat path only runs when float_flag_inexact is already
++ * set, because it relies on the host FPU to raise INEXACT for subsequent
++ * operations.  Most integer-like / small-fraction workloads (and loops such as
++ * the fadd benchmark) never set INEXACT, so they take the full softfloat path
++ * on every addition.  Here we use the host FPU only when we can prove the sum
++ * is finite, normal and exact: no exception flags need to be raised.  Anything
++ * else falls through to softfloat unchanged.
++ *
++ * TwoSum checks whether round-to-nearest a+b is exact:
++ *   s = a + b; v = s - a; e = (a - (s - v)) + (b - v); e == 0 iff exact.
++ */
++static inline bool float64_add_exact_host(float64 xa, float64 xb, float64 *out)
++{
++#if defined(__x86_64__) || defined(__aarch64__)
++    union_float64 ua = { .s = xa };
++    union_float64 ub = { .s = xb };
++    union_float64 ur;
++    uint64_t ea = (ua.s >> 52) & 0x7ff;
++    uint64_t eb = (ub.s >> 52) & 0x7ff;
++    uint64_t es;
++    double v, err;
++
++    /* Only finite normal inputs; zeros, denormals, inf and NaN use softfloat. */
++    if (unlikely(ea - 1 >= 0x7fe || eb - 1 >= 0x7fe)) {
++        return false;
++    }
++    ur.h = ua.h + ub.h;
++    es = (ur.s >> 52) & 0x7ff;
++    /* Result must be normal too (rejects zero, denormal and overflow/inf). */
++    if (unlikely(es - 1 >= 0x7fe)) {
++        return false;
++    }
++    v = ur.h - ua.h;
++    err = (ua.h - (ur.h - v)) + (ub.h - v);
++    if (unlikely(err != 0.0)) {
++        return false;
++    }
++    *out = ur.s;
++    return true;
++#else
++    (void)xa; (void)xb; (void)out;
++    return false;
++#endif
++}
++
+ float64 QEMU_FLATTEN
+ float64_add(float64 a, float64 b, float_status *s)
+ {
++    if (likely(s->float_rounding_mode == float_round_nearest_even)) {
++        float64 r;
++        if (likely(float64_add_exact_host(a, b, &r))) {
++            return r;
++        }
++    }
+     return float64_addsub(a, b, s, hard_f64_add, soft_f64_add);
+ }
+ 

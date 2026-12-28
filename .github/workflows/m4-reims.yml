@@ -39,13 +39,15 @@ jobs:
           git fetch --depth=1 origin 3a2c4990d8e66cb0d08fb022151f24d256d1fec9
           git checkout --detach FETCH_HEAD
 
-      - name: Apply Apple M4 CPU model patch and verify it
+      - name: Apply Apple M4 CPU model and TCG performance patches, then verify them
         run: |
           cd qemu
-          git apply --check ../patches/qemu/0001-target-arm-tcg-add-apple-m-series-cpu-models.patch
-          git apply ../patches/qemu/0001-target-arm-tcg-add-apple-m-series-cpu-models.patch
-          # Also check the patch applies to the newest pinned `reims-vgpu-v11.2.0` commit
-          # whose vmapple/arm files are identical to 3a2c4990 (it is the same fork).
+          for p in ../patches/qemu/0001-*.patch ../patches/qemu/0002-*.patch ../patches/qemu/0003-*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $p"
+            git apply --check "$p"
+            git apply "$p"
+          done
           grep -n 'apple-m4' target/arm/tcg/cpu64.c | head
 
       - name: Configure aarch64-softmmu with TCG and Apple-M models
@@ -57,7 +59,7 @@ jobs:
             --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
-            --disable-bsd-user --disable-linux-user --extra-cflags="-O3 -march=native" 2>&1 | tail -25
+            --disable-bsd-user --disable-linux-user --extra-cflags="-O3 -march=native -g0" 2>&1 | tail -25
           test -f build.ninja
 
       - name: Build qemu-system-aarch64

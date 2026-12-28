@@ -24,6 +24,7 @@ HEADLESS=1
 RECREATE=0
 ENFORCE_20MIN="${ENFORCE_20MIN:-0}"
 SKIP_AMBROSIA=0
+CPU_MODEL="${CPU_MODEL:-}"
 
 usage() {
   cat <<'USAGE'
@@ -112,11 +113,22 @@ fi
 [[ -x "$REIMS_CTL" ]] || { echo "reims-ctl not found/executable: $REIMS_CTL" >&2; exit 1; }
 export PATH="$(dirname "$REIMS_CTL"):$PATH"
 "$REIMS_CTL" --version
-"$REIMS_CTL" doctor || true
+DOCTOR_OK=1
+if ! "$REIMS_CTL" doctor; then
+  echo "WARNING: reims-ctl doctor reported a problem; continuing, but --enforce-20min will fail." >&2
+  DOCTOR_OK=0
+fi
 
+if [[ -z "$CPU_MODEL" ]]; then
+  case "$(uname -m)" in
+    aarch64|arm64) CPU_MODEL=host ;;
+    *) CPU_MODEL=apple-m4 ;;
+  esac
+fi
 if [[ -z "$NVRIDGE" ]]; then
-  for c in "$(dirname "$0")/../dist/nvbridge" "$(dirname "$0")/../nvbridge/target/release/nvbridge"; do
-    [[ -x "$c" ]] && NVRIDGE="$c" && break
+  script_dir="$(cd "$(dirname "$0")" && pwd)"
+  for c in     "$script_dir/../dist/nvbridge"     "$script_dir/../dist/nvbridge-linux-x86_64-glibc235"     "$script_dir/../dist/nvbridge-linux-x86_64"     "$script_dir/nvbridge-linux-x86_64-glibc235"     "$script_dir/nvbridge-linux-x86_64"     "$script_dir/../nvbridge/target/release/nvbridge"; do
+    if [[ -x "$c" ]]; then NVRIDGE="$c"; break; fi
   done
 fi
 if [[ -n "$NVRIDGE" && -x "$NVRIDGE" ]]; then
@@ -124,7 +136,7 @@ if [[ -n "$NVRIDGE" && -x "$NVRIDGE" ]]; then
   "$NVRIDGE" probe || true
   "$NVRIDGE" cuda-bench || true
 else
-  echo "note: nvbridge not found; VM will use Reims auto GPU selection and you must pass -cpu apple-m4"
+  echo "note: nvbridge not found; VM will use Reims auto GPU selection and -cpu $CPU_MODEL"
 fi
 
 if [[ "$RECREATE" == 1 ]]; then
@@ -143,25 +155,32 @@ if [[ "$IS_LOCAL_IPSW" == 0 ]]; then
   echo "IPSW is '$IPSW': Reims downloads it on create.$DOWNLOAD_NOTE"
 fi
 
+say "Prefetch Ambrosia firmware (outside the install timer)"
+if [[ "$SKIP_AMBROSIA" == 0 ]]; then
+  "$REIMS_CTL" __fetch-ambrosia || echo "WARNING: __fetch-ambrosia failed; continuing" >&2
+fi
+
 say "Create VM $VM (cpus=$CPUS memory=$MEMORY resolution=$RESOLUTION ipsw=$IPSW)"
+REUSED=0
 START_TS=$(date +%s)
 if "$REIMS_CTL" show "$VM" >/dev/null 2>&1; then
+  if [[ "$ENFORCE_20MIN" == 1 && "$RECREATE" != 1 ]]; then
+    echo "ERROR: --enforce-20min requires a fresh VM; $VM already exists (pass --recreate)" >&2
+    exit 2
+  fi
   echo "VM $VM already exists; skipping create (use --recreate to rebuild)"
+  REUSED=1
 else
   "$REIMS_CTL" create "$VM" --ipsw "$IPSW" --cpus "$CPUS" --memory "$MEMORY" \
     --resolution "$RESOLUTION" --graphics reims-vgpu
 fi
 
-say "Wire Apple M4 CPU + discrete NVIDIA vGPU"
+say "Wire Apple CPU ($CPU_MODEL) + discrete NVIDIA vGPU"
 if [[ -n "$NVRIDGE" && -x "$NVRIDGE" ]] && "$NVRIDGE" apply "$VM" --reims-ctl "$REIMS_CTL"; then
   echo "NVIDIA GPU selection applied via nvbridge"
 else
-  echo "nvbridge apply did not select an NVIDIA GPU; setting apple-m4 CPU only"
-  "$REIMS_CTL" set "$VM" --extra-args '-cpu apple-m4'
-fi
-
-if [[ "$SKIP_AMBROSIA" == 0 ]]; then
-  "$REIMS_CTL" __fetch-ambrosia || true
+  echo "nvbridge apply did not select an NVIDIA GPU; setting $CPU_MODEL CPU only"
+  "$REIMS_CTL" set "$VM" --extra-args "-cpu $CPU_MODEL"
 fi
 
 say "Start VM (first restore boot is awaited by reims-ctl)"
@@ -172,8 +191,12 @@ END_TS=$(date +%s)
 ELAPSED=$((END_TS - START_TS))
 
 SHOT="$WORK/${VM}-first-frame.png"
-if "$REIMS_CTL" screenshot "$VM" --output "$SHOT"; then
+SCREENSHOT_OK=0
+if "$REIMS_CTL" screenshot "$VM" --output "$SHOT" && [[ -s "$SHOT" ]]; then
   echo "first frame: $SHOT ($(stat -c %s "$SHOT" 2>/dev/null || echo '?') bytes)"
+  SCREENSHOT_OK=1
+else
+  echo "WARNING: screenshot failed or produced no file; timing will not be marked as a valid install." >&2
 fi
 say "Timing"
 if [[ "$IS_LOCAL_IPSW" == 1 ]]; then
@@ -181,11 +204,19 @@ if [[ "$IS_LOCAL_IPSW" == 1 ]]; then
 else
   echo "install_time_seconds=$ELAPSED (INCLUDES IPSW download)"
 fi
-if (( ELAPSED <= 1200 )); then
+if (( ELAPSED <= 1200 )) && [[ "$REUSED" == 0 && "$SCREENSHOT_OK" == 1 && "$DOCTOR_OK" == 1 ]]; then
   echo "within_20_minutes=yes"
+  WITHIN="yes"
 else
-  echo "within_20_minutes=no (limit 1200 s)"
+  reason="limit 1200 s"
+  (( ELAPSED <= 1200 )) || reason="elapsed above 1200 s"
+  [[ "$REUSED" == 0 ]] || reason="reused existing VM (pass --recreate)"
+  [[ "$SCREENSHOT_OK" == 1 ]] || reason="screenshot failed"
+  [[ "$DOCTOR_OK" == 1 ]] || reason="reims-ctl doctor failed"
+  echo "within_20_minutes=no ($reason)"
+  WITHIN="no"
   if [[ "$ENFORCE_20MIN" == 1 ]]; then exit 1; fi
 fi
-printf 'vm=%s\ncpu=apple-m4\nelapsed_seconds=%s\nlocal_ipsw=%s\n' "$VM" "$ELAPSED" "$IS_LOCAL_IPSW" > "$WORK/${VM}-install-report.txt"
+printf 'vm=%s\ncpu=%s\nelapsed_seconds=%s\nlocal_ipsw=%s\nreused_vm=%s\nscreenshot_ok=%s\ndoctor_ok=%s\nwithin_20_minutes=%s\n' \
+  "$VM" "$CPU_MODEL" "$ELAPSED" "$IS_LOCAL_IPSW" "$REUSED" "$SCREENSHOT_OK" "$DOCTOR_OK" "$WITHIN" > "$WORK/${VM}-install-report.txt"
 cat "$WORK/${VM}-install-report.txt"
