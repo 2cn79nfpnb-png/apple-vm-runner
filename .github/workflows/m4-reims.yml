@@ -50,7 +50,7 @@ jobs:
           done
           grep -n 'apple-m4' target/arm/tcg/cpu64.c | head
 
-      - name: Configure aarch64-softmmu with TCG and Apple-M models (PGO stage 1: instrument)
+      - name: Configure aarch64-softmmu with TCG and Apple-M models (PGO stage 1 - instrument)
         run: |
           set -o pipefail
           git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
@@ -64,7 +64,7 @@ jobs:
             --extra-ldflags="-fprofile-generate=/tmp/qprof" 2>&1 | tail -25
           test -f build.ninja
 
-      - name: Build qemu-system-aarch64 (PGO stage 1)
+      - name: Build qemu-system-aarch64 (PGO stage 1 - instrument)
         run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
 
       - name: Collect PGO profile by running the benchmark suite once
