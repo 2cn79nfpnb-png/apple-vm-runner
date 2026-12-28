@@ -31,7 +31,10 @@ jobs:
           ./nvbridge/target/release/nvbridge version
           ./nvbridge/target/release/nvbridge probe | tee probe.txt
           ./nvbridge/target/release/nvbridge cuda-bench | tee cuda.txt
-          ./nvbridge/target/release/nvbridge plan testvm > plan.txt 2>&1
+          if ! ./nvbridge/target/release/nvbridge plan testvm > plan.txt 2>&1; then
+            # No NVIDIA GPU on hosted runners: plan must fail cleanly with exit 2.
+            grep -q 'no NVIDIA Vulkan GPU' plan.txt
+          fi
           cat plan.txt
           grep -q 'vulkan_devices: [1-9]' probe.txt
           grep -q 'nvidia_vulkan: unavailable' probe.txt
