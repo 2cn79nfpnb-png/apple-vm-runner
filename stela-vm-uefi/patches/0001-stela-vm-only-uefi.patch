@@ -34,6 +34,34 @@ index f69e2bb..317d777 100644
  stela-soc = { path = "../stela-soc", default-features = false }
  stela-mesa = { path = "../stela-mesa", optional = true }
  stela-runtime = { path = "../stela-runtime", default-features = false }
+diff --git a/crates/stela-boot/src/engine/gpu.rs b/crates/stela-boot/src/engine/gpu.rs
+index c3fc680..8cf3fec 100644
+--- a/crates/stela-boot/src/engine/gpu.rs
++++ b/crates/stela-boot/src/engine/gpu.rs
+@@ -1777,7 +1777,22 @@ fn start(kernel: &LinuxKernel, claimed: Vec<Claimed>, setup: Option<Setup>) -> S
+             ));
+         }
+         // SAFETY: entered, on a task.
+-        job.result = unsafe { gpu::stack::start_kernel(&setup.command_line) };
++        #[cfg(not(feature = "vm"))]
++        {
++            job.result = unsafe { gpu::stack::start_kernel(&setup.command_line) };
++        }
++        #[cfg(feature = "vm")]
++        {
++            // The VM-only image carries no physical GPU stack (nouveau/NVK/
++            // amdgpu): there is no Linux DRM kernel or Mesa driver to start.
++            // Guests get their graphics from the hypervisor's paravirtual
++            // GPU instead.
++            let _ = &setup;
++            output::arguments(format_args!(
++                "GPU: VM-only UEFI has no physical GPU stack; skipping Linux DRM bring-up\n"
++            ));
++            return job;
++        }
+         if job.result.is_err() {
+             // No source-specific device return was acknowledged.
+             core::mem::forget(claimed);
 diff --git a/crates/stela-boot/src/main.rs b/crates/stela-boot/src/main.rs
 index 69d8744..4de20a7 100644
 --- a/crates/stela-boot/src/main.rs
