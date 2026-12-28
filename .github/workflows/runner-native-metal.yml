@@ -49,3 +49,18 @@ jobs:
             cpu_bench.log
             metal_bench.log
             native_bench.log
+
+  macos26-probe:
+    runs-on: macos-26
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Probe macOS 26 arm64 Runner hardware / HVF / Metal
+        run: |
+          sw_vers
+          uname -a
+          sysctl -n machdep.cpu.brand_string hw.model hw.ncpu hw.memsize 2>&1 || true
+          echo "kern.hv_support=$(sysctl -n kern.hv_support 2>/dev/null || echo N/A)"
+          echo "hv_vmm_present=$(sysctl -n hv_vmm_present 2>/dev/null || echo N/A)"
+          system_profiler SPDisplaysDataType 2>&1 | head -40
+          df -h / | tail -1
