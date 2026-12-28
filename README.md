@@ -19,7 +19,7 @@
 | `nvbridge/` | Rust 编写：枚举 Vulkan 设备、优先选 discrete NVIDIA、探测 CUDA/NVDEC/NVENC、执行 CUDA PTX 基准；`probe` / `plan` / `apply` / `cuda-bench` |
 | `.github/workflows/nvbridge.yml` | 在 Ubuntu/Windows Runner 构建并做无 GPU 降级自测 |
 | `stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch` | 给 Stambha 的 `stela-boot` 增加 `vm` feature，把 `nouveau-port` 拆成可选 `nouveau`，VM 模式拒绝裸机安装/检查选项并跳过裸机复位原因读取 |
-| `.github/workflows/stela-vm-uefi.yml` | 构建 `stela-vm.efi`，打包标准 UEFI FAT 镜像，OVMF 下用 `--system` 测试内核启动验证 |
+| `.github/workflows/stela-vm-uefi.yml` | 构建 `stela-vm.efi`，打包标准 UEFI FAT 镜像，OVMF 下用 `--system` 测试内核启动验证（run 52292711654 通过，`scenario.passed=true`） |
 | `scripts/install-reims-macos.sh` | 自动安装/配置/启动：拉取 Reims nightly、创建 arm64 macOS VM、调用 `nvbridge apply` 写 NVIDIA + `-cpu apple-m4`、计时（本地 IPSW 时排除下载），检查 ≤20 分钟 |
 | `bench/` | 固定工作量的 ARM64 机器码基准（`suite.S`、`native_bench.c`） |
 
@@ -45,5 +45,5 @@
 1. **性能 50%**：`benchmark-percent` job 会自动计算 `QEMU apple-m4 on x86-64 TCG / 原生 arm64 Runner` 的逐项百分比并写进 job summary。纯 TCG 在 x86 上不可能整体超过 50%（整数依赖链历史上 50–58%，FP/memcpy 明显更低）；要达标的硬件路径是 Apple Silicon HVF 或 arm64 KVM，本仓库的 QEMU 补丁和脚本在两种环境都可用。
 2. **Apple GPU**：Reims 的 Metal 设备由宿主 Vulkan GPU 提供（`reims-graphics-pci`），guest 内由 Reims 自动注入的 kext 驱动。`gpu-tcg` 是纯模拟方向的实验（AArch64 GPU 预解码器），尚未接入 TCG 热路径。
 3. **NVIDIA 驱动栈**：`nvbridge` 不链接 NVIDIA 专有库，在无 NVIDIA 显卡的 Runner 上正常降级；真实 RTX 5080/5070 上会选 discrete NVIDIA、设置 `MESA_VK_DEVICE_SELECT` / `VK_LOADER_DEVICE_SELECT` / `VK_DRIVER_FILES`，并通过 `libcuda` 的 PTX JIT 做算力自检。Reims 的 `nvidia.rs` 已带 NVDEC/NVENC/CUDA 视频零拷贝路径。
-4. **Stela VM UEFI**：VM 镜像不携带物理 GPU 驱动栈，因此不会在裸机绑定 nouveau/amdgpu；ARM 客户机的显示/GPU 由 Reims vGPU 提供。裸机 Stela 仍可用默认 feature（`nouveau`）构建。
+4. **Stela VM UEFI**：已在 run 52292711654 构建并通过 OVMF 启动测试（串口含 `STELA VM-ONLY UEFI` 与测试内核 `STELA OK`，见 `dist/stela-vm-boot-serial.log` / Release 资产）。VM 镜像不携带物理 GPU 驱动栈，因此不会在裸机绑定 nouveau/amdgpu；ARM 客户机的显示/GPU 由 Reims vGPU 提供。裸机 Stela 仍可用默认 feature（`nouveau`）构建。
 5. 许可证：QEMU 补丁与 Stela 补丁沿用上游；`nvbridge` 为 GPL-2.0-or-later；`gpu-tcg` 见其 `COPYING`。

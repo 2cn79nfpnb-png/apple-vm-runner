@@ -6,3 +6,4 @@ target/
 *.efi
 .DS_Store
 __pycache__/
+dist/
