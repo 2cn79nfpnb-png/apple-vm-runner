@@ -66,7 +66,8 @@ jobs:
       - name: Verify -cpu apple-m4 is registered
         run: |
           ./qemu-build/qemu-system-aarch64 -cpu help | tee cpu-help.txt
-          grep -Eq 'apple-m4 ' cpu-help.txt
+          grep -Eq '^  apple-m4$' cpu-help.txt
+          grep -Eq '^  apple-m4-e$' cpu-help.txt
           ./qemu-build/qemu-system-aarch64 --version
 
       - name: Verify instruction/ABI checksum on apple-m4
