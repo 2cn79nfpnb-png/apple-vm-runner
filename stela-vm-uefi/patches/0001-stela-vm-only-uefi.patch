@@ -35,10 +35,10 @@ index f69e2bb..317d777 100644
  stela-mesa = { path = "../stela-mesa", optional = true }
  stela-runtime = { path = "../stela-runtime", default-features = false }
 diff --git a/crates/stela-boot/src/engine/gpu.rs b/crates/stela-boot/src/engine/gpu.rs
-index c3fc680..8cf3fec 100644
+index c3fc680..cecc108 100644
 --- a/crates/stela-boot/src/engine/gpu.rs
 +++ b/crates/stela-boot/src/engine/gpu.rs
-@@ -1777,7 +1777,22 @@ fn start(kernel: &LinuxKernel, claimed: Vec<Claimed>, setup: Option<Setup>) -> S
+@@ -1777,7 +1777,21 @@ fn start(kernel: &LinuxKernel, claimed: Vec<Claimed>, setup: Option<Setup>) -> S
              ));
          }
          // SAFETY: entered, on a task.
@@ -47,8 +47,7 @@ index c3fc680..8cf3fec 100644
 +        {
 +            job.result = unsafe { gpu::stack::start_kernel(&setup.command_line) };
 +        }
-+        #[cfg(feature = "vm")]
-+        {
++        if cfg!(feature = "vm") {
 +            // The VM-only image carries no physical GPU stack (nouveau/NVK/
 +            // amdgpu): there is no Linux DRM kernel or Mesa driver to start.
 +            // Guests get their graphics from the hypervisor's paravirtual

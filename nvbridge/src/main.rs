@@ -320,8 +320,9 @@ fn print_plan(vm: &str) -> i32 {
     println!();
     println!("# 1) Give the VM the NVIDIA GPU (Reims selects it by name; its Vulkan");
     println!("#    backend is the host RTX through reims-graphics-pci) and the M4 CPU:");
+    let cpu = default_cpu();
     let mut cmd = format!(
-        "reims-ctl set '{vm}' --gpu '{name_shell}' --extra-args '-cpu apple-m4' --env MESA_VK_DEVICE_SELECT={:04x}:{:04x} --env VK_LOADER_DEVICE_SELECT=0x{:04x}:0x{:04x}",
+        "reims-ctl set '{vm}' --gpu '{name_shell}' --extra-args '-cpu {cpu}' --env MESA_VK_DEVICE_SELECT={:04x}:{:04x} --env VK_LOADER_DEVICE_SELECT=0x{:04x}:0x{:04x}",
         g.vendor_id, g.device_id, g.vendor_id, g.device_id
     );
     if let Some(icd) = &g.icd {
@@ -342,14 +343,26 @@ fn print_plan(vm: &str) -> i32 {
 // `apply`: write the NVIDIA selection + Apple M4 CPU into a Reims VM.
 // ---------------------------------------------------------------------------
 
-fn reims_set_args(vm: &str, g: &Gpu) -> Vec<String> {
+fn default_cpu() -> &'static str {
+    // x86-64 hosts translate the Apple M4 TCG model. arm64 hosts use hardware
+    // virtualization (Apple HVF / Linux KVM), whose `-cpu host` is the real
+    // Apple Silicon or server ARM core and runs at native speed; asking KVM/HVF
+    // for the TCG-only apple-m4 model would be refused.
+    if std::env::consts::ARCH == "x86_64" { "apple-m4" } else { "host" }
+}
+
+fn cpu_extra_args(cpu: &str) -> String {
+    format!("-cpu {cpu}")
+}
+
+fn reims_set_args(vm: &str, g: &Gpu, cpu: &str) -> Vec<String> {
     let mut args = vec![
         "set".to_string(),
         vm.to_string(),
         "--gpu".to_string(),
         g.name.clone(),
         "--extra-args".to_string(),
-        "-cpu apple-m4".to_string(),
+        cpu_extra_args(cpu),
         "--env".to_string(),
         format!("MESA_VK_DEVICE_SELECT={:04x}:{:04x}", g.vendor_id, g.device_id),
         "--env".to_string(),
@@ -388,10 +401,26 @@ fn find_nvidia() -> Result<Gpu, i32> {
 fn apply(vm: &str, rest: &[String]) -> i32 {
     let mut ctl = std::env::var("REIMS_CTL").unwrap_or_else(|_| "reims-ctl".to_string());
     let mut dry_run = false;
+    let mut cpu = default_cpu().to_string();
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
             "--dry-run" => dry_run = true,
+            "--cpu" => {
+                i += 1;
+                match rest.get(i).map(String::as_str) {
+                    Some("apple-m4") | Some("host") | Some("auto") => {
+                        cpu = match rest[i].as_str() {
+                            "auto" => default_cpu().to_string(),
+                            other => other.to_string(),
+                        };
+                    }
+                    _ => {
+                        eprintln!("nvbridge apply: --cpu expects apple-m4, host or auto");
+                        return 64;
+                    }
+                }
+            }
             "--reims-ctl" => {
                 i += 1;
                 if let Some(p) = rest.get(i) {
@@ -412,7 +441,7 @@ fn apply(vm: &str, rest: &[String]) -> i32 {
         Ok(g) => g,
         Err(code) => return code,
     };
-    let args = reims_set_args(vm, &g);
+    let args = reims_set_args(vm, &g, &cpu);
     let shown = format!(
         "{} {}",
         ctl,
@@ -729,7 +758,7 @@ fn usage() -> ! {
          usage:\n  \
            nvbridge probe                 enumerate Vulkan/CUDA and pick the NVIDIA GPU\n  \
            nvbridge plan [VM_NAME]        print env + reims-ctl set command for a VM\n  \
-           nvbridge apply VM [--reims-ctl PATH] [--dry-run]  run that reims-ctl set now\n  \
+           nvbridge apply VM [--reims-ctl PATH] [--cpu auto|apple-m4|host] [--dry-run]  run that reims-ctl set now\n  \
            nvbridge cuda-bench [--require] run CUDA PTX microbenchmark (default exit 0 if no GPU)\n  \
            nvbridge version"
     );
