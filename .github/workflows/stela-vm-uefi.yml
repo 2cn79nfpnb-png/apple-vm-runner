@@ -101,15 +101,25 @@ jobs:
         working-directory: stambha
         timeout-minutes: 30
         run: |
+          set +e
           cargo xtask boot run \
             --image "$PWD/../dist/stela-vm.efi" \
             --output "$PWD/target/stela-vm-boot" \
-            --timeout 120 2>&1 | tee ../dist/stela-vm-boot.log
-          cp target/stela-vm-boot/serial.log ../dist/stela-vm-boot-serial.log 2>/dev/null || true
+            --timeout 120 > ../dist/stela-vm-boot.log 2>&1
+          rc=$?
+          cat ../dist/stela-vm-boot.log
+          cp target/stela-vm-boot/serial.txt ../dist/stela-vm-boot-serial.log
+          # xtask's isa-debug-exit passes a scenario with exit code 33; accept 0 too.
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 33 ]; then echo "xtask exit $rc"; exit "$rc"; fi
+          grep -q '"passed": true' ../dist/stela-vm-boot.log
           grep -q 'STELA VM-ONLY UEFI' ../dist/stela-vm-boot-serial.log
-          grep -q 'STORAGE CHECK END' ../dist/stela-vm-boot-serial.log || true
+          echo "--- VM-only UEFI markers from serial.txt ---"
+          grep -E 'STELA VM-ONLY UEFI|GPU: VM-only|STELA UEFI MOUNT|SYSTEM KERNEL|scenario' ../dist/stela-vm-boot-serial.log | head -20 || true
+          echo "--- tail serial.txt ---"
+          tail -20 ../dist/stela-vm-boot-serial.log
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: stela-vm-uefi
           path: |
