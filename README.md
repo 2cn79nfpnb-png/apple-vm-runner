@@ -4,7 +4,7 @@
 
 > 结论先行（所有数字以本仓库 GitHub Actions 的实测 artifact 为准）：
 > - `apple-m4` CPU 模型已打进 Reims 的 QEMU fork，可在 x86-64 Linux/Windows 的 TCG 上真正执行 ARM64 代码并跑通校验与基准。
-> - **x86-64 宿主上的纯 TCG 达不到原生 50%**；`benchmark-percent` artifact 给出逐项实测百分比，不伪造成“达标”。要 ≥50% 必须让同一个 M4 模型跑在 Apple Silicon（HVF）或 arm64 KVM 上——本仓库的 `ubuntu-24.04-arm` 基准 job 给出原生臂对照，安装脚本会自动识别宿主。
+> - **x86-64 宿主上的纯 TCG 达不到原生 50%**：实测几何平均 13.64%（最新 run 52290404738；前一次 run 52287436848 为 24.68%，宿主性能波动约 2.8 倍），逐项见 [docs/performance-results.md](docs/performance-results.md)。不伪造成“达标”；要 ≥50% 必须让 VM 跑在 Apple Silicon（HVF）或 arm64 KVM 的硬件虚拟化上（`nvbridge` 在 arm64 自动改用 `-cpu host`）。
 > - Apple GPU 走 Reims 的**半虚拟化 GPU**（`reims-graphics-pci`，宿主机 Vulkan 后端；`nvbridge` 负责锁定 NVIDIA 独立显卡、CUDA 自检，并写入 VM 配置）；不是直通，也不是在 TCG 里逐条模拟 Apple GPU 指令。
 > - Stela 的 VM-only UEFI 去掉了物理 GPU 栈（nouveau/NVK/amdgpu 从默认构建剥离）和裸机安装/主机检查/存储检查路径，采用标准 `\EFI\BOOT\BOOTX64.EFI` 布局，并在 OVMF 下用自带的 ARM64 测试内核验证。
 
@@ -38,7 +38,7 @@
 ./dist/nvbridge plan macos-m4
 ```
 
-详细说明见 [docs/performance.md](docs/performance.md)、[docs/architecture.md](docs/architecture.md)、[docs/install.md](docs/install.md)。
+详细说明见 [docs/performance.md](docs/performance.md)、[docs/performance-results.md](docs/performance-results.md)、[docs/architecture.md](docs/architecture.md)、[docs/install.md](docs/install.md)。
 
 ## 状态与边界（诚实声明）
 
