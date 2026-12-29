@@ -9,6 +9,19 @@
 - 基准：`bench/suite.S` 同一份 ARM64 机器码；原生对照是 `ubuntu-24.04-arm`（Neoverse）同代码静态 ELF。
 - **GitHub 托管 x86 Runner 的宿主 CPU 型号不同**（Xeon 6975P / Xeon 8370C / EPYC 9V45 / EPYC 7763 等），同一份 QEMU 的耗时跨 run 可差 1.3–2.8 倍。下表把最好的官方 run 与最终代码的慢宿主 run 都列出，不挑一个数掩盖波动。
 
+### 1.0 v0.3 可移植构建（`-march=x86-64-v3`，run 52533242450）
+
+| benchmark | 原生 Runner (s) | QEMU apple-m4 TCG (s) | 占原生 |
+|---|---:|---:|---:|
+| alu_chain | 0.250592 | 0.535216 | 46.82% |
+| alu_ilp | 0.071745 | 0.460212 | 15.59% |
+| branch | 0.278993 | 0.759556 | 36.73% |
+| neon | 0.125202 | 0.288914 | 43.34% |
+| fp | 0.003131 | 0.057568 | 5.44% |
+| memcpy | 0.018412 | 0.070486 | 26.12% |
+
+几何平均 **23.42%**、算术平均 **29.01%**；无 ≥50% 项。该二进制用 `-march=x86-64-v3` 构建，`objdump` 里只有运行时 CPUID 分发的 `xbzrle_encode_buffer_avx512` 含 zmm，因此不会在非 AVX-512 的 x86-64-v3 CPU 上执行 AVX-512。下面 1.1 节保留 `-march=native` 的历史对照数据，用于展示优化幅度与宿主波动。
+
 ### 1.1 最终代码（`e585db9`）的官方 run
 
 | run | 宿主 | 几何平均 | 算术平均 | ≥50% 项 |
@@ -80,9 +93,9 @@
 
 `installer-dryrun` 工作流（run [52332475291](https://github.com/2cn79nfpnb-png/apple-vm-runner/actions/runs/52332475291)）用 mock `reims-ctl` 跑完 `install-reims-macos.sh` 全流程：创建参数、`-cpu apple-m4` / arm64 `host` 回退、`--headless start`、本地 IPSW 排除下载计时、截图与 doctor 校验、报告文件、复用旧 VM 不判 `within_20_minutes=yes`、`--enforce-20min` 拒绝旧 VM 均通过。真实 macOS 安装 20 分钟计时需要在符合条件的宿主上运行脚本产生（当前云主机无 KVM/GPU/内核 7.2，无法真实跑完）。
 
-## 6. Stela VM-only UEFI
+## 6. Stela VM-only UEFI（v0.3 起移至 `extras/stela-vm-uefi`，可选，不参与 macOS 启动）
 
-工作流 `stela-vm-uefi` 构建产出 `stela-vm.efi`（27,993,088 bytes）与 64 MiB FAT32 `stela-vm-uefi.img`；OVMF 加载后串口日志包含 `STELA VM-ONLY UEFI` 标记，自带 ARM64 测试内核的 `xtask boot run` 报告 `"scenario": {"passed": true}`（xtask 用退出码 33 表示场景通过）。最终 artifact 见 [run 52292711654](https://github.com/2cn79nfpnb-png/apple-vm-runner/actions/runs/52292711654)。说明：`vm` feature 通过 `cfg` 去掉了物理 GPU 栈（`gpu::stack::start_kernel` 不编入），裸机 install/host-check/storage-check 选项在运行时被拒绝，但对应代码仍编译在镜像里（未做逐函数裁剪）。
+工作流 `stela-vm-uefi` 构建产出 `stela-vm.efi`（27,993,088 bytes）与 64 MiB FAT32 `stela-vm-uefi.img`；OVMF 加载后串口日志包含 `STELA VM-ONLY UEFI` 标记，自带 ARM64 测试内核的 `xtask boot run` 报告 `"scenario": {"passed": true}`（xtask 用退出码 33 表示场景通过）。最终 artifact 见 [run 52292711654](https://github.com/2cn79nfpnb-png/apple-vm-runner/actions/runs/52292711654)（历史记录；v0.3 Release 不再附带）。说明：`vm` feature 通过 `cfg` 去掉了物理 GPU 栈（`gpu::stack::start_kernel` 不编入），裸机 install/host-check/storage-check 选项在运行时被拒绝，但对应代码仍编译在镜像里（未做逐函数裁剪）。
 
 
 ## 5. 硬件虚拟化探测（2026-12-29）

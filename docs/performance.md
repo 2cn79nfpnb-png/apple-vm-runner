@@ -28,9 +28,9 @@
    - 正确性边界：保守地在所有可能离开 EBB、调用 helper、访问 guest 内存或显式 env 的指令前 flush；折叠成 copy-of-global 的结果会被解除转发关联。已在 `verify.elf`（校验和 `0xafe9abc4203f670f`）和整套基准上验证；尚未替代 QEMU 全量测试套。
 
 3. **构建标志（`m4-reims-qemu`）**
-   - `--extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none"`。
-   - QEMU 11 默认给所有对象加 `-fzero-call-used-regs=used-gpr`（每次函数返回前清零用过的 GPR）和 `-fstack-protector-strong`；TCG 热路径每秒调用海量 helper，这两项开销显著。关闭后，官方 run 从 21.13% 提升到 28.31%（几何平均，宿主也不同，属观测值而非严格同机结论）。
-   - 注意：`-march=native` 产物绑定构建机 ISA（例如带 AVX-512 的 Xeon 上构建的二进制在缺少 AVX-512 的 EPYC 7763 上会 `SIGILL`），跨机分发请用目标指令集重编（如 `-march=x86-64-v3`）。
+   - `--extra-cflags="-O3 -march=x86-64-v3 -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none"`（v0.3 起改为可移植的 `x86-64-v3`；`objdump` 检查无 AVX-512 zmm，仅允许运行时 CPUID 分发的 `xbzrle_encode_buffer_avx512` 等 avx512 符号）。
+   - QEMU 11 默认给所有对象加 `-fzero-call-used-regs=used-gpr`（每次函数返回前清零用过的 GPR）和 `-fstack-protector-strong`；TCG 热路径每秒调用海量 helper，这两项开销显著。关闭后，历史官方 run 从 21.13% 提升到 28.31%（几何平均，宿主也不同，属观测值而非严格同机结论）；v0.3 可移植构建 run 52533242450 为 23.42%/29.01%。
+   - 注意：历史 `-march=native` 产物绑定构建机 ISA（带 AVX-512 的 Xeon 上构建的二进制在缺少 AVX-512 的 EPYC 7763 上会 `SIGILL`）；v0.3 起 Release 默认使用 `x86-64-v3` 可移植构建，不再有此绑定（仍需 Haswell 级 AVX2/FMA/BMI2 CPU）。
 
 ## 同机 A/B 排除宿主噪声后的实验结论（`.github/workflows/perf-ab.yml`，8 轮交替取中位数）
 
