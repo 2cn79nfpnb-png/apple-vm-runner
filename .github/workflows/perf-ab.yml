@@ -48,7 +48,7 @@ jobs:
           echo "A=$A" >> "$GITHUB_ENV"; echo "B=$B" >> "$GITHUB_ENV"
           sha256sum "$A" "$B"
       - name: Provide minimal firmware search dir for uploaded artifacts
-        run: mkdir -p bios && : > bios/efi-virtio.rom
+        run: mkdir -p bios && touch bios/efi-virtio.rom
       - name: Alternating A/B benchmark (8 rounds each)
         run: |
           set -e

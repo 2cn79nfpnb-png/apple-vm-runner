@@ -23,7 +23,7 @@ jobs:
           lscpu | grep -E 'Model name|Architecture|CPU\(s\)|MHz|Vendor' || true
           uname -a
       - name: Provide minimal firmware search dir for uploaded artifact
-        run: mkdir -p bios && : > bios/efi-virtio.rom
+        run: mkdir -p bios && touch bios/efi-virtio.rom
       - name: Download built QEMU from run 52333930474
         env:
           GH_TOKEN: ${{ github.token }}
