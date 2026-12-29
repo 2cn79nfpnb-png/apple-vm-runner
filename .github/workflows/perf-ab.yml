@@ -54,7 +54,8 @@ jobs:
             bin="$1"; tag="$2"; i="$3"
             timeout 120 "$bin" -machine virt -cpu apple-m4 -m 256M \
               -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
-              -semihosting-config enable=on,target=native > "suite-$tag-$i.log" 2>&1
+              -semihosting-config enable=on,target=native > "suite-$tag-$i.log" 2>&1 || true
+            if ! grep -q 'suite_done' "suite-$tag-$i.log"; then echo "--- $tag-$i failed:"; tail -20 "suite-$tag-$i.log"; fi
           }
           for i in 1 2 3 4 5 6 7 8; do
             if [ $((i % 2)) -eq 1 ]; then
@@ -63,6 +64,7 @@ jobs:
               run_one "$B" b "$i"; run_one "$A" a "$i"
             fi
           done
+          echo "complete logs: $(grep -l suite_done suite-*.log 2>/dev/null | wc -l) / 16"
           python3 - <<'PY'
           import re,glob,statistics
           names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
@@ -85,6 +87,7 @@ jobs:
           print(f'geomean speedup B/A: {gm:.3f}x')
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: perf-ab-logs
           path: suite-*.log

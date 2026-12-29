@@ -37,7 +37,8 @@ jobs:
             if [ "$mode" = default ]; then ACC=""; else ACC="-accel tcg,thread=$mode"; fi
             timeout 120 ./qemu/qemu-build/qemu-system-aarch64 $ACC -machine virt -cpu apple-m4 -m 256M \
               -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
-              -semihosting-config enable=on,target=native > "$log" 2>&1
+              -semihosting-config enable=on,target=native > "$log" 2>&1 || true
+            if ! grep -q 'suite_done' "$log"; then echo "--- $log failed:"; tail -20 "$log"; fi
           }
           for mode in default single multi; do
             for i in 1 2 3; do run_one "$mode" "suite-$mode-$i.log"; done
@@ -58,6 +59,7 @@ jobs:
               print(mode, 'freq', freq, sec)
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: perf-runtime-flags-logs
           path: suite-*.log
