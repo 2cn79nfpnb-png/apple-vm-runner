@@ -1,0 +1,136 @@
+name: arm64-accel-probe
+
+# Probe GitHub's native ARM64 hosted runner as an acceleration host:
+#  * does it expose /dev/kvm or /dev/udmabuf?
+#  * how fast is the same patched QEMU TCG when the host ISA matches the guest
+#    (ARM64-on-ARM64) compared with native code on the exact same runner?
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/arm64-accel-probe.yml"
+      - "patches/qemu/**"
+      - "bench/**"
+
+permissions:
+  contents: read
+
+jobs:
+  probe-and-bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host virtualization capabilities
+        run: |
+          set +e
+          uname -a
+          lscpu | head -25
+          echo "--- device nodes ---"
+          ls -l /dev/kvm /dev/udmabuf 2>&1
+          test -r /dev/kvm && echo KVM_PRESENT=yes || echo KVM_PRESENT=no
+          test -e /dev/udmabuf && echo UDMABUF_PRESENT=yes || echo UDMABUF_PRESENT=no
+          echo "--- kernel kvm modules ---"
+          lsmod | grep -i kvm
+          echo "--- vgpu deps ---"
+          dpkg -l | grep -E 'qemu-system|libvulkan|mesa-vulkan' | head
+          echo "--- done ---"
+          exit 0
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config python3 python3-venv \
+            git curl xz-utils bzip2 flex bison gcc \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev zlib1g-dev
+
+      - name: Clone and patch Reims QEMU
+        run: |
+          git init qemu
+          cd qemu
+          git remote add origin https://github.com/steelbrain/qemu-reims-vgpu.git
+          git fetch --depth=1 origin 3a2c4990d8e66cb0d08fb022151f24d256d1fec9
+          git checkout --detach FETCH_HEAD
+          for p in ../patches/qemu/0001-*.patch ../patches/qemu/0002-*.patch ../patches/qemu/0003-*.patch; do
+            [ -e "$p" ] || continue
+            git apply "$p"
+          done
+
+      - name: Build QEMU natively on ARM64
+        run: |
+          set -o pipefail
+          git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
+          mkdir qemu-build && cd qemu-build
+          ../qemu/configure --target-list=aarch64-softmmu \
+            --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
+            --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
+            --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
+            --disable-bsd-user --disable-linux-user \
+            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none" 2>&1 | tail -20
+          ninja -j"$(nproc)" qemu-system-aarch64
+
+      - name: Verify and benchmark TCG on ARM64 host
+        run: |
+          set -e
+          Q=./qemu-build/qemu-system-aarch64
+          $Q -cpu help | grep -E '^  apple-m4$'
+          timeout 60 $Q -machine virt -cpu apple-m4 -m 256M -kernel bench/verify.elf \
+            -display none -serial stdio -monitor none -no-reboot \
+            -semihosting-config enable=on,target=native | tee verify.log
+          grep -q verify_checksum verify.log
+          for i in 1 2 3; do
+            timeout 120 $Q -machine virt -cpu apple-m4 -m 256M -kernel bench/suite_qemu.elf \
+              -display none -serial stdio -monitor none -no-reboot \
+              -semihosting-config enable=on,target=native > "suite-tcg-$i.log" 2>&1
+          done
+          cat suite-tcg-1.log
+          gcc -nostdlib -static -DNATIVE bench/suite.S -o suite_native
+          for i in 1 2 3; do
+            timeout 60 ./suite_native > "suite-native-$i.log" 2>&1
+          done
+          cat suite-native-1.log
+          python3 - <<'PY'
+          import re,glob,statistics,json
+          names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
+          def load(pattern):
+              rows={n:[] for n in names}; freq=None
+              for f in sorted(glob.glob(pattern)):
+                  for line in open(f,errors='replace'):
+                      line=line.strip()
+                      if line.startswith('freq '): freq=int(line.split()[1])
+                      m=re.match(r'^(alu_chain|alu_ilp|branch|neon|fp|memcpy)\s+(\d+)\s*$', line)
+                      if m: rows[m.group(1)].append(int(m.group(2)))
+              return freq,{n:statistics.median(v) for n,v in rows.items() if v}
+          fq,tcg=load('suite-tcg-*.log'); fn,nat=load('suite-native-*.log')
+          pct={n: round(100*(nat[n]/fq)/(tcg[n]/fn),2) for n in names if n in tcg and n in nat and tcg[n]}
+          geo=round(__import__('math').prod(pct.values())**(1/len(pct)),2)
+          ar=round(sum(pct.values())/len(pct),2)
+          out={'runner':'ubuntu-24.04-arm (ARM64 host, ARM64 guest, TCG)','freq_tcg':fq,'freq_native':fn,'tcg_ticks':tcg,'native_ticks':nat,'percent':pct,'geometric_mean':geo,'arithmetic_mean':ar,'at_or_above_50':[n for n,v in pct.items() if v>=50]}
+          print(json.dumps(out,indent=2))
+          open('arm64-tcg-percent.json','w').write(json.dumps(out,indent=2))
+          with open('arm64-tcg-percent.txt','w') as f:
+              for n in names:
+                  if n in pct: f.write(f'{n}: {pct[n]}% of native on same ARM64 runner\n')
+              f.write(f'geometric_mean: {geo}%\narithmetic_mean: {ar}%\n')
+          PY
+          cat arm64-tcg-percent.txt
+
+      - name: KVM smoke if available
+        if: ${{ hashFiles('/dev/kvm') != '' }}
+        run: |
+          echo "unexpected condition" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-tcg-bench
+          path: |
+            arm64-tcg-percent.json
+            arm64-tcg-percent.txt
+            suite-tcg-*.log
+            suite-native-*.log
+            verify.log
+          if-no-files-found: warn
