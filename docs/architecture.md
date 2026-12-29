@@ -13,8 +13,8 @@
 │  • NVDEC/NVENC/CUDA video paths (Reims nvidia.rs)                 │
 └───────────────────────────────┬───────────────────────────────────┘
                                 │
-   Stela VM-only UEFI (x86_64) ─┘（可选：为 VM 提供标准化 UEFI 启动环境，
-   无物理 GPU 栈；裸机安装/检查选项在运行时拒绝；标准 \EFI\BOOT\BOOTX64.EFI）
+   Stela VM-only UEFI (x86_64) ─┘（独立组件，**不参与 macOS arm64 启动**：
+   仅引导 Stela/Stambha 的 x86_64 系统与测试内核；macOS 由 vmapple/Apple 固件引导）
 ```
 
 ## nvbridge

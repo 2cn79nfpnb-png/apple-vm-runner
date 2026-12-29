@@ -83,3 +83,12 @@
 ## 6. Stela VM-only UEFI
 
 工作流 `stela-vm-uefi` 构建产出 `stela-vm.efi`（27,993,088 bytes）与 64 MiB FAT32 `stela-vm-uefi.img`；OVMF 加载后串口日志包含 `STELA VM-ONLY UEFI` 标记，自带 ARM64 测试内核的 `xtask boot run` 报告 `"scenario": {"passed": true}`（xtask 用退出码 33 表示场景通过）。最终 artifact 见 [run 52292711654](https://github.com/2cn79nfpnb-png/apple-vm-runner/actions/runs/52292711654)。说明：`vm` feature 通过 `cfg` 去掉了物理 GPU 栈（`gpu::stack::start_kernel` 不编入），裸机 install/host-check/storage-check 选项在运行时被拒绝，但对应代码仍编译在镜像里（未做逐函数裁剪）。
+
+
+## 5. 硬件虚拟化探测（2026-12-29）
+
+为了确认“换一个 GitHub 托管 Runner 能否拿到硬件虚拟化加速”，做了两次实测：
+
+- **`ubuntu-24.04-arm`（run 52525491150）**：Neoverse-N2 4 vCPU，有 `/dev/udmabuf`，**没有 `/dev/kvm`**。在同 ISA 的 ARM64 宿主上构建并运行同一份打过 0001/0002/0003 补丁的 QEMU TCG，一轮 `apple-m4` 套件耗时：`alu_chain` 0.7352 s、`alu_ilp` 0.7363 s、`branch` 0.6816 s、`neon` 0.4043 s、`fp` 0.0524 s、`memcpy` 0.0764 s；对比同类型 ARM64 Runner 的原生（run 52519695736）为 34.12% / 9.70% / 40.95% / 31.01% / 5.99% / 24.11%，几何平均 19.83%、算术平均 24.32%。**同 ISA 的 TCG 并不会自动更快**（ARM64 的 TCG 后端生成代码效率与 x86-64 宿主同一量级），仍达不到 50%。
+- **`macos-26-arm64`（run 52524836267 的 macos26-probe，job 162503164269）**：Apple M1 (Virtual)，3 vCPU，8 GB；`kern.hv_support=0`，即 GitHub 托管的 macOS Runner 没有暴露 Hypervisor.framework（无法嵌套 HVF），不能拿它跑 `-accel hvf` 加速，只能继续走 TCG。
+- 结论：GitHub 托管 Runner 都不提供可用的 KVM/HVF；要稳定 ≥50% 必须使用允许嵌套虚拟化的 ARM64 KVM 云主机/裸金属，或自己的 Apple Silicon Mac（HVF）。本仓库的 `install-reims-macos.sh` 在 arm64 上会自动选 `-cpu host`，无需改代码。

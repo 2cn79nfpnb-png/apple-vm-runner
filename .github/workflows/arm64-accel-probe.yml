@@ -7,11 +7,6 @@ name: arm64-accel-probe
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - ".github/workflows/arm64-accel-probe.yml"
-      - "patches/qemu/**"
-      - "bench/**"
 
 permissions:
   contents: read
@@ -26,6 +21,7 @@ jobs:
       - name: Host virtualization capabilities
         run: |
           set +e
+          exec > >(tee probe.txt) 2>&1
           uname -a
           lscpu | head -25
           echo "--- device nodes ---"
@@ -87,7 +83,7 @@ jobs:
               -semihosting-config enable=on,target=native > "suite-tcg-$i.log" 2>&1
           done
           cat suite-tcg-1.log
-          gcc -nostdlib -static -DNATIVE bench/suite.S -o suite_native
+          gcc -nostdlib -static -fno-pie -no-pie -DNATIVE bench/suite.S -o suite_native
           for i in 1 2 3; do
             timeout 60 ./suite_native > "suite-native-$i.log" 2>&1
           done
@@ -118,11 +114,6 @@ jobs:
           PY
           cat arm64-tcg-percent.txt
 
-      - name: KVM smoke if available
-        if: ${{ hashFiles('/dev/kvm') != '' }}
-        run: |
-          echo "unexpected condition" || true
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -133,4 +124,5 @@ jobs:
             suite-tcg-*.log
             suite-native-*.log
             verify.log
+            probe.txt
           if-no-files-found: warn

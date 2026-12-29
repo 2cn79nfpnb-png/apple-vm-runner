@@ -27,6 +27,10 @@
 | `scripts/install-reims-macos.sh` | 自动安装/配置/启动：拉取 Reims nightly、创建 arm64 macOS VM、调用 `nvbridge apply` 写 NVIDIA + `-cpu apple-m4`、计时（本地 IPSW 时排除下载），检查 ≤20 分钟 |
 | `bench/` | 固定工作量的 ARM64 机器码基准（`suite.S`、`native_bench.c`） |
 
+> **关于 Stela UEFI 与 macOS 的关系**：两者不在同一条启动链上。macOS arm64 由 Reims QEMU 的 `vmapple` 机器模拟 Apple 固件（IPSW 内的 iBoot/LLB 等）启动，**不使用 Stela**；Stela 是独立的 x86_64 UEFI 引导器（Stambha/Stela OS 及测试内核），无法引导 arm64 macOS。把 Stela 改成“只引导 macOS”在架构上不成立；删除 Stela 不影响 macOS VM。
+>
+> **加速结论（2026-12-29 补充实测）**：GitHub 的 `ubuntu-24.04-arm` Runner 没有 `/dev/kvm`，同 ISA ARM64 TCG 几何平均仅 19.83%（算术 24.32%），不比 x86 最快 28.31%/34.30% 更快；`macos-26-arm64` Runner 的 `kern.hv_support=0`（无嵌套 HVF）。因此 GitHub 托管 Runner 没有可用的硬件加速，稳定 ≥50% 需要外部 ARM64 KVM 主机或 Apple Silicon Mac 的 HVF。
+
 ## 快速开始
 
 ```bash
