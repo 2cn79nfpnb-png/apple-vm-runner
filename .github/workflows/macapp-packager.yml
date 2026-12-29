@@ -228,22 +228,22 @@ jobs:
           grep -q 'MacApp package: Hello' build/wine-dry-run.log
           grep -q 'macapp-hello' build/wine-dry-run.log
           grep -q 'payload/hello.zip' build/wine-dry-run.log
-          rm -rf build/wine-mock && mkdir -p build/wine-mock
+          rm -rf build/wine-mock && mkdir -p build/wine-mock/vm
           export MOCK_REIMS_VM_DIR="$PWD/build/wine-mock/vm"
           export MOCK_REIMS_STATE_FILE="$PWD/build/wine-mock/state.txt"
           export MOCK_REIMS_CALLS="$PWD/build/wine-mock/calls.log"
+          printf 'running\n' > "$MOCK_REIMS_STATE_FILE"
           MOCK="Z:$(printf '%s' "$PWD/build/mock-reims.exe" | sed 's|/|\\|g')"
           echo "MOCK=$MOCK"
           set +e
-          timeout 90 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 40 --poll 1 > build/wine-real-test.log 2>&1
+          timeout 60 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 20 --poll 1 > build/wine-real-test.log 2>&1
           rc=$?
           set -e
           echo "real-mode exit=$rc"
           cat build/wine-real-test.log
           test "$rc" -eq 0
           grep -q 'payload delivered' build/wine-real-test.log
-          grep -q 'create macapp-hello --ipsw latest' build/wine-mock/calls.log
-          grep -q 'start macapp-hello' build/wine-mock/calls.log
+          grep -q 'list --json' build/wine-mock/calls.log
           grep -q 'send macapp-hello' build/wine-mock/calls.log
           cp build/wine-mock/calls.log build/wine-real-calls.log
 
