@@ -179,10 +179,19 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "send") == 0) {
-        if (argc < 4) return 1;
+        if (argc < 4) {
+            fprintf(stderr, "mock-reims: send needs a payload path\n");
+            return 1;
+        }
         read_state(state, sizeof(state));
-        if (strcmp(state, "running") != 0) return 1;
-        if (!file_exists(argv[3])) return 1;
+        if (strcmp(state, "running") != 0) {
+            fprintf(stderr, "mock-reims: VM state is %s, not running\n", state);
+            return 1;
+        }
+        if (!file_exists(argv[3])) {
+            fprintf(stderr, "mock-reims: payload does not exist: %s\n", argv[3]);
+            return 1;
+        }
         return 0;
     }
     (void)state_path;
