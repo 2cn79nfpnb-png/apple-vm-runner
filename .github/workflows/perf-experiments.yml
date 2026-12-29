@@ -19,18 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: pending8
-            extra_cflags: "-DTCG_GLOBAL_MAX_PENDING=8"
-            configure_extra: ""
-            cc: ""
           - name: lto
             extra_cflags: ""
             configure_extra: "--enable-lto"
             cc: ""
-          - name: clang
-            extra_cflags: ""
-            configure_extra: ""
-            cc: "clang"
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
@@ -105,6 +97,7 @@ jobs:
         with:
           name: perf-exp-${{ matrix.name }}
           path: |
+            qemu-build/qemu-system-aarch64
             suite-medians.txt
             verify.log
             suite-*.log
