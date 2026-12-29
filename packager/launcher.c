@@ -549,6 +549,53 @@ static int run_capture(const char *reims, const char *const *args, int nargs,
         if (used + strlen(q) + 2 >= sizeof(cmd)) return -1;
         used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, " %s", q);
     }
+#ifdef _WIN32
+    {
+        SECURITY_ATTRIBUTES sa;
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        HANDLE hRead = NULL, hWrite = NULL, hNul = INVALID_HANDLE_VALUE;
+        DWORD exit_code = 1;
+        BOOL ok;
+        memset(&sa, 0, sizeof(sa));
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return -1;
+        SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+        hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = hNul;
+        si.hStdOutput = hWrite;
+        si.hStdError = hNul;
+        ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
+                            &si, &pi);
+        CloseHandle(hWrite);
+        if (!ok) {
+            CloseHandle(hRead);
+            if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+            return -1;
+        }
+        if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+        for (;;) {
+            DWORD n = 0;
+            if (got + 1 >= outsz) break;
+            if (!ReadFile(hRead, out + got, (DWORD)(outsz - 1 - got), &n, NULL) || n == 0)
+                break;
+            got += n;
+        }
+        out[got] = '\0';
+        CloseHandle(hRead);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return (int)exit_code;
+    }
+#else
     pipe = POPEN(cmd, "r");
     if (!pipe) return -1;
     while (got + 1 < outsz) {
@@ -558,9 +605,6 @@ static int run_capture(const char *reims, const char *const *args, int nargs,
     }
     out[got] = '\0';
     rc = PCLOSE(pipe);
-#ifdef _WIN32
-    return rc;
-#else
     return (rc >= 0 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
 #endif
 }
