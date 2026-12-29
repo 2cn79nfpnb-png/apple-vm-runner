@@ -229,11 +229,12 @@ jobs:
           grep -q 'macapp-hello' build/wine-dry-run.log
           grep -q 'payload/hello.zip' build/wine-dry-run.log
           rm -rf build/wine-mock && mkdir -p build/wine-mock/vm
-          export MOCK_REIMS_VM_DIR="$PWD/build/wine-mock/vm"
-          export MOCK_REIMS_STATE_FILE="$PWD/build/wine-mock/state.txt"
-          export MOCK_REIMS_CALLS="$PWD/build/wine-mock/calls.log"
-          printf 'running\n' > "$MOCK_REIMS_STATE_FILE"
-          MOCK="Z:$(printf '%s' "$PWD/build/mock-reims.exe" | sed 's|/|\\|g')"
+          WINPWD="Z:$(printf '%s' "$PWD" | sed 's|/|\\|g')"
+          export MOCK_REIMS_VM_DIR="$WINPWD\\build\\wine-mock\\vm"
+          export MOCK_REIMS_STATE_FILE="$WINPWD\\build\\wine-mock\\state.txt"
+          export MOCK_REIMS_CALLS="$WINPWD\\build\\wine-mock\\calls.log"
+          printf 'running\n' > build/wine-mock/state.txt
+          MOCK="$WINPWD\\build\\mock-reims.exe"
           echo "MOCK=$MOCK"
           set +e
           timeout 60 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 20 --poll 1 > build/wine-real-test.log 2>&1
