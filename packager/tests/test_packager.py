@@ -229,7 +229,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("MacApp package: Hello", res.stdout)
         self.assertIn("macapp-hello", res.stdout)
         self.assertIn("payload/hello.zip", res.stdout)
-        self.assertIn("Planned commands:", res.stdout)
+        self.assertIn("Real-mode flow:", res.stdout)
         self.assertIn("reims-ctl create macapp-hello --ipsw latest", res.stdout)
 
         where = run([str(out), "--where"], env=self.env)
@@ -245,8 +245,10 @@ class PackageTests(unittest.TestCase):
             self.assertIn("Hello.app/Contents/Info.plist", names)
             self.assertIn("Hello.app/Contents/MacOS/Hello", names)
             installer = zf.read("Install Hello.command").decode("utf-8")
-            self.assertIn("TARGET='/Applications/Hello.app'", installer)
+            self.assertIn('DEST_DIR="${MACAPP_TARGET_DIR:-/Applications}"', installer)
+            self.assertIn("TARGET=\"$DEST_DIR/\"'Hello.app'", installer)
             self.assertIn('open "$TARGET"', installer)
+            self.assertIn("MACAPP_NO_OPEN", installer)
             info = zf.getinfo("Install Hello.command")
             self.assertTrue((info.external_attr >> 16) & 0o111)
         manifest = json.loads((extracted / "manifest.json").read_text(encoding="utf-8"))
@@ -260,31 +262,61 @@ class PackageTests(unittest.TestCase):
         if not IS_WINDOWS:
             mock = self.tmp / "mock-reims-ctl"
             log = self.tmp / "reims.log"
-            state = self.tmp / "running"
+            state = self.tmp / "state"
+            vmdir = self.tmp / "vm"
             mock.write_text(
                 "#!/bin/sh\n"
                 f'echo "$@" >> "{log}"\n'
-                f'if [ "$1" = "show" ]; then [ -f "{state}" ] && exit 0 || exit 1; fi\n'
-                "exit 0\n",
+                f'STATE="{state}"\n'
+                f'VMDIR="{vmdir}"\n'
+                'if [ "$1" = "list" ]; then\n'
+                '  s="$(cat "$STATE" 2>/dev/null || echo missing)"\n'
+                '  if [ "$s" = "missing" ]; then printf \'[]\\n\'; exit 0; fi\n'
+                '  if [ "$s" = "stopped" ]; then\n'
+                '    printf \'[{"name":"macapp-hello","dir":"%s","state":"%s"}]\\n\' "$VMDIR" "$s"\n'
+                '  else\n'
+                '    printf \'[{"name":"macapp-hello","dir":"%s","state":"running"}]\\n\' "$VMDIR"\n'
+                '  fi\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "create" ]; then mkdir -p "$VMDIR"; echo stopped > "$STATE"; exit 0; fi\n'
+                'if [ "$1" = "start" ]; then\n'
+                '  mkdir -p "$VMDIR"; touch "$VMDIR/isc.pre-eacs" "$VMDIR/aux.pre-eacs";\n'
+                '  echo running-firstboot > "$STATE"; sleep 1;\n'
+                '  rm -f "$VMDIR/isc.pre-eacs" "$VMDIR/aux.pre-eacs"; echo running > "$STATE"; exit 0\n'
+                'fi\n'
+                'if [ "$1" = "send" ]; then [ "$(cat "$STATE")" = "running" ] && exit 0 || exit 1; fi\n'
+                'exit 0\n',
                 encoding="utf-8",
             )
             mock.chmod(mock.stat().st_mode | stat.S_IXUSR)
-            # First run: VM missing -> create, then explain first-time start.
-            res2 = run([str(out), "--reims-ctl", str(mock)], env=self.env)
+            self.env["MOCK_STATE"] = str(state)
+            # First run: VM missing -> create -> background start -> wait first boot -> send.
+            state.write_text("missing", encoding="utf-8")
+            res2 = run([str(out), "--reims-ctl", str(mock), "--timeout", "15", "--poll", "1"],
+                       env=self.env)
             self.assertEqual(res2.returncode, 0, res2.stdout)
-            self.assertIn("First-time setup", res2.stdout)
+            self.assertIn("payload delivered", res2.stdout)
             calls = log.read_text(encoding="utf-8")
-            self.assertIn("show macapp-hello", calls)
             self.assertIn("create macapp-hello --ipsw latest", calls)
-            self.assertNotIn("send macapp-hello", calls)
-            # Second run while VM is running -> send payload.
-            state.write_text("running", encoding="utf-8")
-            res3 = run([str(out), "--reims-ctl", str(mock)], env=self.env)
-            self.assertEqual(res3.returncode, 0, res3.stdout)
-            self.assertIn("payload delivered", res3.stdout)
-            calls = log.read_text(encoding="utf-8")
+            self.assertIn("start macapp-hello", calls)
             self.assertIn("send macapp-hello", calls)
             self.assertIn("hello.zip", calls)
+            # --no-start against a stopped VM must not start it or send.
+            state.write_text("stopped", encoding="utf-8")
+            log.write_text("", encoding="utf-8")
+            res3 = run([str(out), "--reims-ctl", str(mock), "--no-start"], env=self.env)
+            self.assertEqual(res3.returncode, 3, res3.stdout)
+            calls = log.read_text(encoding="utf-8")
+            self.assertNotIn("start macapp-hello", calls)
+            self.assertNotIn("send macapp-hello", calls)
+            # --ipsw and MACAPP_IPSW override.
+            res4 = run([str(out), "--dry-run", "--ipsw", "26.2"], env=self.env)
+            self.assertIn("--ipsw 26.2", res4.stdout)
+            env2 = self.env.copy()
+            env2["MACAPP_IPSW"] = "/tmp/custom.ipsw"
+            res5 = run([str(out), "--dry-run"], env=env2)
+            self.assertIn("--ipsw /tmp/custom.ipsw", res5.stdout)
 
     def test_pack_dmg_passthrough(self):
         dmg = self.tmp / "Demo.dmg"

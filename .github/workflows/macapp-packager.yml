@@ -1,9 +1,11 @@
 name: macapp-packager
 
-# Build and test the Windows + Linux macapp-pack launcher on x86-64 runners.
+# Build and test the Windows + Linux macapp-pack launcher on x86-64 runners,
+# and test the payload/Install helper on a real arm64 macOS runner.
 # Real VM boots need a GPU/Vulkan and (for x86 macOS) WHPX; hosted runners have
-# none, so these jobs test packaging, extraction, the Reims CLI smoke, and
-# running the Windows PE under Wine on Linux -- not a macOS desktop boot.
+# none, so these jobs test packaging, extraction, the Reims CLI smoke, the
+# launcher's auto-start orchestration against a mock reims-ctl, and running the
+# Windows PE under Wine on Linux -- not a macOS desktop boot.
 
 on:
   workflow_dispatch:
@@ -39,8 +41,25 @@ jobs:
           grep -q 'MacApp package: Hello' build/hello-dry-run.log
           grep -q 'payload/hello.zip' build/hello-dry-run.log
 
+      - name: Real-mode orchestration test with mock reims-ctl (Linux)
+        run: |
+          gcc -O2 -Wall -Wextra -o build/mock-reims-ctl packager/tests/mock_reims.c
+          rm -rf build/mock-linux && mkdir -p build/mock-linux
+          env MOCK_REIMS_VM_DIR="$PWD/build/mock-linux/vm" \
+              MOCK_REIMS_STATE_FILE="$PWD/build/mock-linux/state.txt" \
+              MOCK_REIMS_CALLS="$PWD/build/mock-linux/calls.log" \
+              ./build/artifacts/Hello --reims-ctl "$PWD/build/mock-reims-ctl" \
+                --timeout 15 --poll 1 | tee build/mock-real-test.log
+          grep -q 'payload delivered' build/mock-real-test.log
+          grep -q 'create macapp-hello --ipsw latest' build/mock-linux/calls.log
+          grep -q 'start macapp-hello' build/mock-linux/calls.log
+          grep -q 'send macapp-hello' build/mock-linux/calls.log
+          cp build/mock-linux/calls.log build/mock-real-calls.log
+
       - name: Smoke Reims Linux x86_64 CLI
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libspice-server1 libfdt1 libpulse0 libpipewire-0.3-0t64
           mkdir -p build/reims-linux
           curl -fL --retry 3 -o build/reims-linux/reims.tar.gz "$REIMS_LINUX_URL"
           tar -xzf build/reims-linux/reims.tar.gz -C build/reims-linux
@@ -49,8 +68,12 @@ jobs:
           test -x "$CTL"
           "$CTL" --version | tee -a build/reims-linux-smoke.log
           "$CTL" --help 2>&1 | head -50 | tee -a build/reims-linux-smoke.log || true
-          echo '--- reims-ctl doctor (GPU/KVM expected absent on runner) ---' >> build/reims-linux-smoke.log
-          "$CTL" doctor >> build/reims-linux-smoke.log 2>&1 || true
+          echo '--- reims-ctl doctor (GPU/Vulkan expected absent on runner) ---' >> build/reims-linux-smoke.log
+          set +e
+          "$CTL" doctor >> build/reims-linux-smoke.log 2>&1
+          echo "doctor exit: $?" | tee -a build/reims-linux-smoke.log
+          set -e
+          "$CTL" list --json 2>&1 | tee -a build/reims-linux-smoke.log || true
           file "$CTL" | tee -a build/reims-linux-smoke.log
 
       - name: Upload Linux results
@@ -63,6 +86,8 @@ jobs:
             build/artifacts/manifest.json
             build/packager-test.log
             build/hello-dry-run.log
+            build/mock-real-test.log
+            build/mock-real-calls.log
             build/reims-linux-smoke.log
           if-no-files-found: error
 
@@ -78,12 +103,13 @@ jobs:
           update: true
           install: mingw-w64-ucrt-x86_64-gcc
 
-      - name: Build Windows x86-64 launcher
+      - name: Build Windows x86-64 launcher and mock reims-ctl
         shell: msys2 {0}
         run: |
           mkdir -p build
           gcc -O2 -static -s -o build/macapp-launcher.exe packager/launcher.c
-          ls -lh build/macapp-launcher.exe
+          gcc -O2 -static -s -o build/mock-reims.exe packager/tests/mock_reims.c
+          ls -lh build/macapp-launcher.exe build/mock-reims.exe
           ./build/macapp-launcher.exe --version
 
       - name: Run packager tests and build Hello.exe
@@ -96,6 +122,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Select-String -Path build\hello-dry-run.log -Pattern 'MacApp package: Hello' -Quiet
           Select-String -Path build\hello-dry-run.log -Pattern 'payload/hello.zip' -Quiet
+
+      - name: Real-mode orchestration test with mock reims-ctl (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mockDir = Join-Path $PWD 'build/mock-win'
+          if (Test-Path $mockDir) { Remove-Item -Recurse -Force $mockDir }
+          New-Item -ItemType Directory -Force $mockDir | Out-Null
+          $env:MOCK_REIMS_VM_DIR = Join-Path $mockDir 'vm'
+          $env:MOCK_REIMS_STATE_FILE = Join-Path $mockDir 'state.txt'
+          $env:MOCK_REIMS_CALLS = Join-Path $mockDir 'calls.log'
+          $mock = (Resolve-Path build\mock-reims.exe).Path
+          .\build\artifacts\Hello.exe --reims-ctl $mock --timeout 20 --poll 1 | Tee-Object -FilePath build/mock-real-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content $env:MOCK_REIMS_CALLS | Tee-Object -FilePath build/mock-real-calls.log
+          Select-String -Path build/mock-real-test.log -Pattern 'payload delivered' -Quiet
+          Select-String -Path build/mock-real-calls.log -Pattern 'create macapp-hello --ipsw latest' -Quiet
+          Select-String -Path build/mock-real-calls.log -Pattern 'start macapp-hello' -Quiet
+          Select-String -Path build/mock-real-calls.log -Pattern 'send macapp-hello' -Quiet
 
       - name: Smoke Reims Windows x86_64 CLI
         shell: pwsh
@@ -110,7 +155,7 @@ jobs:
           "REIMS_CTL=$($ctl.FullName)" | Tee-Object -FilePath build/reims-win-smoke.log
           & $ctl.FullName --version | Tee-Object -FilePath build/reims-win-smoke.log -Append
           & $ctl.FullName --help *>&1 | Select-Object -First 50 | Tee-Object -FilePath build/reims-win-smoke.log -Append
-          "--- reims-ctl doctor (GPU/WHPX may be absent on runner) ---" | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          "--- reims-ctl doctor (GPU may be absent on runner) ---" | Tee-Object -FilePath build/reims-win-smoke.log -Append
           & $ctl.FullName doctor *>&1 | Tee-Object -FilePath build/reims-win-smoke.log -Append
           $doctorExit = $LASTEXITCODE
           "doctor exit: $doctorExit" | Tee-Object -FilePath build/reims-win-smoke.log -Append
@@ -127,6 +172,8 @@ jobs:
             build/packager-test.log
             build/hello-dry-run.log
             build/hello-dry-run-reims.log
+            build/mock-real-test.log
+            build/mock-real-calls.log
             build/reims-win-smoke.log
           if-no-files-found: error
 
@@ -147,7 +194,8 @@ jobs:
         run: |
           mkdir -p build/wine-fixture
           x86_64-w64-mingw32-gcc -O2 -static -o build/macapp-launcher.exe packager/launcher.c
-          file build/macapp-launcher.exe
+          x86_64-w64-mingw32-gcc -O2 -static -o build/mock-reims.exe packager/tests/mock_reims.c
+          file build/macapp-launcher.exe build/mock-reims.exe
           python3 - <<'PY'
           import pathlib, sys
           sys.path.insert(0, 'packager/tests')
@@ -180,6 +228,24 @@ jobs:
           grep -q 'MacApp package: Hello' build/wine-dry-run.log
           grep -q 'macapp-hello' build/wine-dry-run.log
           grep -q 'payload/hello.zip' build/wine-dry-run.log
+          rm -rf build/wine-mock && mkdir -p build/wine-mock
+          export MOCK_REIMS_VM_DIR="$PWD/build/wine-mock/vm"
+          export MOCK_REIMS_STATE_FILE="$PWD/build/wine-mock/state.txt"
+          export MOCK_REIMS_CALLS="$PWD/build/wine-mock/calls.log"
+          MOCK="$(winepath -w "$PWD/build/mock-reims.exe" 2>/dev/null || echo build/mock-reims.exe)"
+          echo "MOCK=$MOCK"
+          set +e
+          timeout 90 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 40 --poll 1 > build/wine-real-test.log 2>&1
+          rc=$?
+          set -e
+          echo "real-mode exit=$rc"
+          cat build/wine-real-test.log
+          test "$rc" -eq 0
+          grep -q 'payload delivered' build/wine-real-test.log
+          grep -q 'create macapp-hello --ipsw latest' build/wine-mock/calls.log
+          grep -q 'start macapp-hello' build/wine-mock/calls.log
+          grep -q 'send macapp-hello' build/wine-mock/calls.log
+          cp build/wine-mock/calls.log build/wine-real-calls.log
 
       - name: Upload Wine result
         uses: actions/upload-artifact@v4
@@ -189,4 +255,58 @@ jobs:
             build/Hello.exe
             build/wine-dry-run.log
             build/pack-wine.log
+            build/wine-real-test.log
+            build/wine-real-calls.log
+          if-no-files-found: error
+
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build launcher and run packager tests on macOS
+        run: |
+          mkdir -p build/artifacts
+          cc -O2 -Wall -Wextra -o build/macapp-launcher packager/launcher.c
+          ./build/macapp-launcher --version
+          python3 packager/tests/test_packager.py \
+            --launcher build/macapp-launcher \
+            --artifacts build/artifacts | tee build/packager-test.log
+          ./build/artifacts/Hello --dry-run | tee build/hello-dry-run.log
+          grep -q 'MacApp package: Hello' build/hello-dry-run.log
+
+      - name: Pack a real macOS app and run its Install helper
+        run: |
+          mkdir -p build/fixture build/Applications build/unzipped
+          osacompile -o build/fixture/Greet.app -e 'display notification "Hello from macapp-pack" with title "macapp-pack"'
+          python3 packager/macapp_pack.py pack build/fixture/Greet.app --name Greet \
+            --launcher build/macapp-launcher --output build/Greet | tee build/pack-greet.log
+          ./build/Greet --dry-run | tee build/greet-dry-run.log
+          grep -q 'MacApp package: Greet' build/greet-dry-run.log
+          WHERE="$(./build/Greet --where)"
+          test -f "$WHERE/payload/greet.zip"
+          ditto -x -k "$WHERE/payload/greet.zip" build/unzipped
+          test -d build/unzipped/Greet.app
+          test -x "build/unzipped/Install Greet.command"
+          bash -n "build/unzipped/Install Greet.command"
+          MACAPP_TARGET_DIR="$PWD/build/Applications" MACAPP_NO_OPEN=1 "build/unzipped/Install Greet.command"
+          test -d build/Applications/Greet.app
+          test -x build/Applications/Greet.app/Contents/MacOS/applet
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Applications/Greet.app/Contents/Info.plist | tee build/installed-bundle-id.txt
+          file build/Applications/Greet.app/Contents/MacOS/applet | tee -a build/installed-bundle-id.txt
+
+      - name: Upload macOS results
+        uses: actions/upload-artifact@v4
+        with:
+          name: macapp-packager-macos-arm64
+          path: |
+            build/macapp-launcher
+            build/Greet
+            build/fixture/Greet.app
+            build/packager-test.log
+            build/hello-dry-run.log
+            build/pack-greet.log
+            build/greet-dry-run.log
+            build/installed-bundle-id.txt
           if-no-files-found: error

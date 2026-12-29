@@ -490,25 +490,46 @@ def sh_single_quote(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def installer_file_name(display_name: str) -> str:
+    """A safe macOS filename for the Install helper command."""
+    out = []
+    for ch in display_name:
+        if ch in '/\\:*?"<>|' or ord(ch) < 32:
+            out.append("_")
+        else:
+            out.append(ch)
+    clean = "".join(out).strip(" .") or "App"
+    return f"Install {clean[:80]}.command"
+
+
 def make_installer_command(bundle_dir: str, display_name: str) -> bytes:
     """A macOS .command helper placed beside the .app inside the payload zip."""
     app_q = sh_single_quote(bundle_dir)
-    target = "/Applications/" + bundle_dir
-    target_q = sh_single_quote(target)
+    dest_q = sh_single_quote(bundle_dir)
     text = f"""#!/bin/bash
-# Installs the bundled app into /Applications and opens it.
+# Installs the bundled app into /Applications (or $MACAPP_TARGET_DIR) and opens it.
+# Set MACAPP_NO_OPEN=1 to skip opening; used by tests.
 set -e
 cd "$(dirname "$0")"
 APP={app_q}
-TARGET={target_q}
+DEST_DIR="${{MACAPP_TARGET_DIR:-/Applications}}"
+TARGET="$DEST_DIR/"{dest_q}
 if [ ! -d "$APP" ]; then
   echo "Missing $APP next to this script." >&2
   exit 1
 fi
+if [ ! -d "$DEST_DIR" ]; then
+  mkdir -p "$DEST_DIR" || {{
+    echo "Cannot create $DEST_DIR (try running with sudo or set MACAPP_TARGET_DIR)." >&2
+    exit 1
+  }}
+fi
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 rm -rf "$TARGET"
 cp -R "$APP" "$TARGET"
-open "$TARGET"
+if [ "${{MACAPP_NO_OPEN:-0}}" != "1" ]; then
+  open "$TARGET"
+fi
 """
     return text.encode("utf-8")
 
@@ -517,7 +538,7 @@ def zip_app_bundle(app_dir: Path, bundle_dir: str, display_name: str) -> bytes:
     """Create a zip that macOS Archive Utility can expand into <bundle_dir>."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        install_name = f"Install {display_name}.command"
+        install_name = installer_file_name(display_name)
         zi = zipfile.ZipInfo(install_name)
         zi.create_system = 3
         zi.external_attr = (stat.S_IFREG | 0o755) << 16
@@ -593,6 +614,7 @@ One-time setup:
   4. While the VM is running, run this launcher again. It sends {payload_rel} to
      Finder > Files (/Volumes/Files). Unzip it, then double-click "Install {manifest['name']}.command"
      to copy the app to /Applications and open it. A .dmg payload is sent as-is.
+     The helper honours MACAPP_TARGET_DIR (default /Applications) and MACAPP_NO_OPEN=1.
 
 For an .app payload the zip contains the bundle and the Install .command helper.
 Gatekeeper: the helper removes com.apple.quarantine from the copied bundle.
@@ -630,7 +652,7 @@ def pack(input_path: Path, launcher_path: Path, output_path: Path, name: str | N
             ("F", manifest["payload_file"], zip_app_bundle(app_dir, bundle_dir, manifest["name"]))
         )
         manifest["bundle_dir"] = bundle_dir
-        manifest["installer_command"] = f"Install {manifest['name']}.command"
+        manifest["installer_command"] = installer_file_name(manifest["name"])
 
     conf = "\n".join(
         [
@@ -639,6 +661,7 @@ def pack(input_path: Path, launcher_path: Path, output_path: Path, name: str | N
             f"vm_name={manifest['vm_name']}",
             f"bundle_id={manifest.get('bundle_id', '')}",
             f"payload={manifest['payload_file']}",
+            f"installer={manifest.get('installer_command', '')}",
             f"ipsw={ipsw}",
             f"input_type={manifest['input_type']}",
             "",
