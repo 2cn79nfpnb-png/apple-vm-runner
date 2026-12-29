@@ -1,0 +1,194 @@
+name: macapp-packager
+
+# Build and test the Windows + Linux macapp-pack launcher on x86-64 runners.
+# Real VM boots need a GPU/Vulkan and (for x86 macOS) WHPX; hosted runners have
+# none, so these jobs test packaging, extraction, the Reims CLI smoke, and
+# running the Windows PE under Wine on Linux -- not a macOS desktop boot.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "packager/**"
+      - ".github/workflows/macapp-packager.yml"
+
+permissions:
+  contents: read
+
+env:
+  REIMS_WIN_URL: https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-windows-x86_64.zip
+  REIMS_LINUX_URL: https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-linux-x86_64.tar.gz
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Linux x86-64 launcher and run packager tests
+        run: |
+          mkdir -p build/artifacts
+          gcc -O2 -Wall -Wextra -static -o build/macapp-launcher packager/launcher.c
+          file build/macapp-launcher
+          ./build/macapp-launcher --version
+          python3 packager/tests/test_packager.py \
+            --launcher build/macapp-launcher \
+            --artifacts build/artifacts | tee build/packager-test.log
+          ./build/artifacts/Hello --dry-run | tee build/hello-dry-run.log
+          grep -q 'MacApp package: Hello' build/hello-dry-run.log
+          grep -q 'payload/hello.zip' build/hello-dry-run.log
+
+      - name: Smoke Reims Linux x86_64 CLI
+        run: |
+          mkdir -p build/reims-linux
+          curl -fL --retry 3 -o build/reims-linux/reims.tar.gz "$REIMS_LINUX_URL"
+          tar -xzf build/reims-linux/reims.tar.gz -C build/reims-linux
+          CTL="$(find build/reims-linux -path '*/bin/reims-ctl' -type f | head -1)"
+          echo "REIMS_CTL=$CTL" | tee build/reims-linux-smoke.log
+          test -x "$CTL"
+          "$CTL" --version | tee -a build/reims-linux-smoke.log
+          "$CTL" --help 2>&1 | head -50 | tee -a build/reims-linux-smoke.log || true
+          echo '--- reims-ctl doctor (GPU/KVM expected absent on runner) ---' >> build/reims-linux-smoke.log
+          "$CTL" doctor >> build/reims-linux-smoke.log 2>&1 || true
+          file "$CTL" | tee -a build/reims-linux-smoke.log
+
+      - name: Upload Linux results
+        uses: actions/upload-artifact@v4
+        with:
+          name: macapp-packager-linux-x86_64
+          path: |
+            build/macapp-launcher
+            build/artifacts/Hello
+            build/artifacts/manifest.json
+            build/packager-test.log
+            build/hello-dry-run.log
+            build/reims-linux-smoke.log
+          if-no-files-found: error
+
+  windows-x86_64:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Windows x86-64 launcher and run packager tests
+        shell: bash
+        run: |
+          mkdir -p build/artifacts
+          CC=""
+          for c in \
+            /c/msys64/ucrt64/bin/gcc.exe \
+            /c/msys64/mingw64/bin/gcc.exe \
+            /c/msys64/clang64/bin/clang.exe \
+            "/c/Program Files/Git/mingw64/bin/gcc.exe"; do
+            if [ -x "$c" ]; then CC="$c"; break; fi
+          done
+          if [ -z "$CC" ]; then
+            echo "No compiler in the usual MSYS2/Git locations; searching C:/msys64"
+            find /c/msys64 -maxdepth 4 -name 'gcc.exe' 2>/dev/null | head -10 || true
+            CC="$(find /c/msys64 -maxdepth 4 -name 'gcc.exe' 2>/dev/null | head -1)"
+          fi
+          echo "CC=$CC"
+          [ -n "$CC" ] || { echo "no MinGW gcc found"; exit 1; }
+          "$CC" -O2 -static -o build/macapp-launcher.exe packager/launcher.c
+          ls -lh build/macapp-launcher.exe
+          ./build/macapp-launcher.exe --version
+          python packager/tests/test_packager.py \
+            --launcher build/macapp-launcher.exe \
+            --artifacts build/artifacts | tee build/packager-test.log
+          ./build/artifacts/Hello.exe --dry-run | tee build/hello-dry-run.log
+          grep -q 'MacApp package: Hello' build/hello-dry-run.log
+          grep -q 'payload/hello.zip' build/hello-dry-run.log
+
+      - name: Smoke Reims Windows x86_64 CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build/reims-win | Out-Null
+          curl.exe -fL --retry 3 -o build/reims-win/reims.zip $env:REIMS_WIN_URL
+          Get-Item build/reims-win/reims.zip | Select-Object Name, Length
+          Expand-Archive -Path build/reims-win/reims.zip -DestinationPath build/reims-win -Force
+          $ctl = Get-ChildItem build/reims-win -Recurse -Filter reims-ctl.exe | Select-Object -First 1
+          if (-not $ctl) { throw 'reims-ctl.exe not found in Reims Windows archive' }
+          "REIMS_CTL=$($ctl.FullName)" | Tee-Object -FilePath build/reims-win-smoke.log
+          & $ctl.FullName --version | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          $LASTEXITCODE = 0
+          & $ctl.FullName --help *>&1 | Select-Object -First 50 | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          "doctor exit: $LASTEXITCODE" | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          .\build\artifacts\Hello.exe --dry-run --reims-ctl $ctl.FullName | Tee-Object -FilePath build/hello-dry-run-reims.log
+
+      - name: Upload Windows results
+        uses: actions/upload-artifact@v4
+        with:
+          name: macapp-packager-windows-x86_64
+          path: |
+            build/macapp-launcher.exe
+            build/artifacts/Hello.exe
+            build/artifacts/manifest.json
+            build/packager-test.log
+            build/hello-dry-run.log
+            build/hello-dry-run-reims.log
+            build/reims-win-smoke.log
+          if-no-files-found: error
+
+  windows-exe-on-linux-wine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 and Wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 wine64 file
+          command -v x86_64-w64-mingw32-gcc
+          (command -v wine64 || ls -l /usr/lib/wine/wine64 || true)
+
+      - name: Build Windows PE package on Linux
+        run: |
+          mkdir -p build/wine-fixture
+          x86_64-w64-mingw32-gcc -O2 -static -o build/macapp-launcher.exe packager/launcher.c
+          file build/macapp-launcher.exe
+          python3 - <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, 'packager/tests')
+          import test_packager as t
+          app = t.make_app(pathlib.Path('build/wine-fixture'))
+          print(app)
+          PY
+          python3 packager/macapp_pack.py pack build/wine-fixture/Hello.app \
+            --launcher build/macapp-launcher.exe \
+            --output build/Hello.exe | tee build/pack-wine.log
+          file build/Hello.exe
+
+      - name: Run Windows Hello.exe under Wine on Linux x86_64
+        run: |
+          export WINEDEBUG=-all
+          export WINEPREFIX="$PWD/build/wineprefix"
+          WINE="$(command -v wine64 || true)"
+          if [ -z "$WINE" ] && [ -x /usr/lib/wine/wine64 ]; then WINE=/usr/lib/wine/wine64; fi
+          if [ -z "$WINE" ]; then WINE="$(command -v wine || true)"; fi
+          echo "WINE=$WINE"
+          [ -n "$WINE" ] || { echo "wine binary not found"; exit 1; }
+          "$WINE" --version
+          set +e
+          "$WINE" build/Hello.exe --dry-run > build/wine-dry-run.log 2>&1
+          rc=$?
+          set -e
+          echo "exit=$rc"
+          cat build/wine-dry-run.log
+          test "$rc" -eq 0
+          grep -q 'MacApp package: Hello' build/wine-dry-run.log
+          grep -q 'macapp-hello' build/wine-dry-run.log
+          grep -q 'payload/hello.zip' build/wine-dry-run.log
+
+      - name: Upload Wine result
+        uses: actions/upload-artifact@v4
+        with:
+          name: macapp-packager-windows-exe-on-wine
+          path: |
+            build/Hello.exe
+            build/wine-dry-run.log
+            build/pack-wine.log
+          if-no-files-found: error
