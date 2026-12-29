@@ -16,6 +16,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Install runtime deps and show host CPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libslirp0 libfdt1 libpixman-1-0
+          lscpu | grep -E 'Model name|Architecture|CPU\(s\)|MHz|Vendor' || true
+          uname -a
       - name: Download built QEMU from run 52333930474
         env:
           GH_TOKEN: ${{ github.token }}
