@@ -587,6 +587,14 @@ static int file_exists(const char *path) {
 #endif
 }
 
+/* True only for a regular file. On Windows `aux.pre-eacs` is a reserved device
+ * name, and `_access("...\\aux.pre-eacs")` succeeds even when no file exists;
+ * stat + S_ISREG refuses the device. */
+static int regular_file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static void sleep_ms(unsigned int ms) {
 #ifdef _WIN32
     Sleep((DWORD)ms);
@@ -823,17 +831,18 @@ static int query_vm_state(const char *reims, const char *vm, VmInfo *vi) {
                 vi->has_dir = 1;
                 snprintf(vi->dir, sizeof(vi->dir), "%s", dir);
                 if (dir[0]) {
-                    char marker[PATH_MAX + 32];
-                    snprintf(marker, sizeof(marker), "%s/isc.pre-eacs", dir);
-                    if (file_exists(marker)) vi->first_boot_left = 1;
+                    /* Same rule as upstream reims-ctl first_boot::left(): both
+                     * copies must be regular files. */
+                    char isc[PATH_MAX + 32], aux[PATH_MAX + 32];
+                    int isc_ok, aux_ok;
+                    snprintf(isc, sizeof(isc), "%s/isc.pre-eacs", dir);
+                    snprintf(aux, sizeof(aux), "%s/aux.pre-eacs", dir);
+                    isc_ok = regular_file_exists(isc);
+                    aux_ok = regular_file_exists(aux);
+                    if (isc_ok && aux_ok) vi->first_boot_left = 1;
                     if (getenv("MACAPP_DEBUG"))
-                        fprintf(stderr, "macapp-debug: dir=%s marker=%s exists=%d\n",
-                                dir, marker, file_exists(marker));
-                    snprintf(marker, sizeof(marker), "%s/aux.pre-eacs", dir);
-                    if (file_exists(marker)) vi->first_boot_left = 1;
-                    if (getenv("MACAPP_DEBUG"))
-                        fprintf(stderr, "macapp-debug: marker=%s exists=%d\n",
-                                marker, file_exists(marker));
+                        fprintf(stderr, "macapp-debug: dir=%s isc=%d aux=%d\n",
+                                dir, isc_ok, aux_ok);
                 }
             }
             break;

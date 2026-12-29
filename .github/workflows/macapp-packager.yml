@@ -233,19 +233,18 @@ jobs:
           export MOCK_REIMS_VM_DIR="$WINPWD\\build\\wine-mock\\vm"
           export MOCK_REIMS_STATE_FILE="$WINPWD\\build\\wine-mock\\state.txt"
           export MOCK_REIMS_CALLS="$WINPWD\\build\\wine-mock\\calls.log"
-          printf 'running\n' > build/wine-mock/state.txt
           MOCK="$WINPWD\\build\\mock-reims.exe"
           echo "MOCK=$MOCK"
-          ls -la build/wine-mock build/wine-mock/vm || true
           set +e
-          MACAPP_DEBUG=1 timeout 60 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 20 --poll 1 > build/wine-real-test.log 2>&1
+          timeout 90 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 60 --poll 1 > build/wine-real-test.log 2>&1
           rc=$?
           set -e
           echo "real-mode exit=$rc"
           cat build/wine-real-test.log
           test "$rc" -eq 0
           grep -q 'payload delivered' build/wine-real-test.log
-          grep -q 'list --json' build/wine-mock/calls.log
+          grep -q 'create macapp-hello --ipsw latest' build/wine-mock/calls.log
+          grep -q 'start macapp-hello' build/wine-mock/calls.log
           grep -q 'send macapp-hello' build/wine-mock/calls.log
           cp build/wine-mock/calls.log build/wine-real-calls.log
 
