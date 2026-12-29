@@ -32,10 +32,10 @@ gcc -O2 -Wall -Wextra -static -o build/macapp-launcher packager/launcher.c
 
 # 把 .app 打成自解压文件
 python3 packager/macapp_pack.py pack MyApp.app --name MyApp \
-  --launcher build/macapp-launcher --out dist/MyApp
+  --launcher build/macapp-launcher --output dist/MyApp
 
 # 把 .dmg 打成自解压文件
-python3 packager/macapp_pack.py pack MyApp.dmg --launcher build/macapp-launcher --out dist/MyApp-dmg
+python3 packager/macapp_pack.py pack MyApp.dmg --launcher build/macapp-launcher --output dist/MyApp-dmg
 ```
 
 产物是单个文件（`dist/MyApp` / `dist/MyApp.exe`），末尾追加自定义 raw archive（magic `MACA1\0\0\0`）和 8 字节长度 + 8 字节 footer `MACAPPF1`。
@@ -45,7 +45,7 @@ python3 packager/macapp_pack.py pack MyApp.dmg --launcher build/macapp-launcher 
 | 条目 | 说明 |
 | --- | --- |
 | `manifest.json` | 名称、slug、bundle id、arm64 分析结果、warnings、载荷列表、IPSW 默认值 |
-| `macapp.conf` | key=value 配置（`name`、`slug`、`vm_name`、`payload`、`ipsw` 等） |
+| `macapp.conf` | key=value 配置（`name`、`slug`、`vm_name`、`payload`、`ipsw`、`installer` 等） |
 | `README.txt` | 包内说明（首次启动、发送载荷、安装步骤） |
 | `payload/<slug>.zip` | `.app` 载荷：应用 bundle + `Install <name>.command` 安装助手 |
 | `payload/<slug>.dmg` | `.dmg` 载荷（原样透传） |
@@ -53,52 +53,62 @@ python3 packager/macapp_pack.py pack MyApp.dmg --launcher build/macapp-launcher 
 ## 启动器用法
 
 ```text
-MyApp --dry-run        # 解压载荷、打印计划，不碰虚拟机（可用于测试/验证）
-MyApp --print-plan     # 同上，只打印计划
-MyApp --where          # 打印解压目录
+MyApp --dry-run          # 解压载荷、打印计划，不碰虚拟机（可用于测试/验证）
+MyApp --print-plan       # 同上，只打印计划
+MyApp --where            # 打印解压目录
 MyApp --help
 MyApp --version
-MyApp --reims-ctl PATH # 指定 reims-ctl / reims-ctl.exe
-MyApp --reims-ctl=PATH
-MyApp                  # 真实模式
+MyApp --reims-ctl PATH   # 指定 reims-ctl / reims-ctl.exe（也支持 --reims-ctl=PATH）
+MyApp --no-start         # 不自动创建/启动 VM，只对已就绪的 VM 发送载荷
+MyApp --timeout SECONDS  # 等待 VM/首次启动的超时秒数，0（默认）表示一直等
+MyApp --poll SECONDS     # 轮询间隔，默认 5 秒
+MyApp --ipsw VALUE       # 创建 VM 时传给 reims-ctl 的 IPSW（默认取 macapp.conf 的 latest）
+MyApp                    # 真实模式：缺 VM 则 create，未就绪则后台 start 并等待，然后 send
 ```
 
-解压目录：Windows `%LOCALAPPDATA%\MacAppPackager\pkg-<hash>`；Linux `$XDG_DATA_HOME/macapp-packager/pkg-<hash>`（默认 `~/.local/share/macapp-packager`）。启动器校验归档路径，拒绝绝对路径、`..`、冒号路径。
+环境变量：`MACAPP_IPSW` 覆盖 IPSW（优先级低于 `--ipsw`）；`MACAPP_CACHE_DIR` 覆盖缓存根目录；`MACAPP_DEBUG=1` 打印首次启动标记检查结果（stderr）。解压目录：Windows `%LOCALAPPDATA%\MacAppPackager\pkg-<hash>`；Linux `$XDG_DATA_HOME/macapp-packager/pkg-<hash>`（默认 `~/.local/share/macapp-packager`）；macOS `~/.local/share/macapp-packager`。启动器校验归档路径，拒绝绝对路径、`..`、冒号路径。
 
-### 真实模式流程（按 Reims 实际能力）
+### 真实模式流程（0.3.0 自动启动）
 
-Reims 的 `reims-ctl send` **只对运行中的 VM 提供文件**（只读光盘 `Files`，单文件 <4 GiB，不收文件夹；再次发送前要在 macOS 弹出光盘）。所以启动器不假装能一键从开机到桌面，而是分两步：
+Reims 的 `reims-ctl send` **只对运行中的 VM 提供文件**（只读光盘 `Files`，单文件 <4 GiB，不收文件夹；再次发送前要在 macOS 弹出光盘）。启动器因此按以下顺序做：
 
-1. **首次运行**：如果 `reims-ctl show <vm>` 失败，启动器执行 `reims-ctl create <vm> --ipsw <ipsw>`（默认 `latest`，约 25 GB，一次缓存），然后提示：
+1. `reims-ctl list --json` 查询 VM：不存在则执行
    ```text
-   reims-ctl start macapp-<slug>
+   reims-ctl create macapp-<slug> --ipsw <ipsw>
    ```
-   在虚拟机窗口里完成 macOS Setup Assistant（创建用户、可选跳过 Apple ID）。
-2. **VM 运行后再次运行同一个 `.exe`**：启动器发现 VM 存在，执行：
+   （默认 `latest`，首次会下载约 25 GB IPSW 并建 VM）。
+2. 若 VM 不是运行中或 arm64 首次启动未完成，后台启动 `reims-ctl start macapp-<slug>`（Windows 用 `CreateProcessA` 脱离当前控制台并把输出写到 `<cache>/pkg-<hash>/reims-start.log`；POSIX 用 `fork`+`setsid`），然后轮询 `list --json`：
+   - 等状态变为 `running`（或 `paused`）；
+   - 等 VM 目录里的 `isc.pre-eacs` 和 `aux.pre-eacs` 两个普通文件都消失（与上游 `reims-ctl` 的 `first_boot::left()` 判定一致；Windows 上 `aux.pre-eacs` 是保留设备名，启动器用 `\\?\` 路径和目录枚举判断真实文件）。
+   - 默认 `--timeout 0` 不设超时；`--no-start` 则跳过启动，只检查是否已就绪，未就绪直接以退出码 3 结束。
+3. 就绪后执行：
    ```text
    reims-ctl send macapp-<slug> <payload>
    ```
    在 macOS 的 Finder → Files（`/Volumes/Files`）里：
-   - `.app` 载荷：解压 `payload/<slug>.zip`，双击 `Install <name>.command`，脚本会移除隔离属性、把 `.app` 复制到 `/Applications` 并 `open`。
+   - `.app` 载荷：解压 `payload/<slug>.zip`，双击 `Install <name>.command`，脚本会移除隔离属性、把 `.app` 复制到目标目录（默认 `/Applications`，可用 `MACAPP_TARGET_DIR` 覆盖；`MACAPP_NO_OPEN=1` 可跳过 `open`）。
    - `.dmg` 载荷：直接打开 DMG 按里面的安装器操作。
 
-若 VM 没在运行或上次的 `Files` 光盘未弹出，`send` 会失败，启动器以退出码 3 结束并提示先 `reims-ctl start <vm>` / 弹出光盘。
+若 `send` 失败（例如上次的 `Files` 光盘未在 macOS 弹出、或 VM 状态异常），启动器以退出码 3 结束并提示查看 `reims-start.log` / VM 窗口。首次启动完成后 macOS 仍会进入 Setup Assistant（创建用户等），需要在 VM 窗口里完成一次。
 
 ## Windows 与 Linux 运行验证
 
-CI 工作流 `.github/workflows/macapp-packager.yml` 三个 job：
+CI 工作流 `.github/workflows/macapp-packager.yml` 四个 job：
 
 | job | 环境 | 验证内容 |
 | --- | --- | --- |
-| `linux-x86_64` | `ubuntu-24.04` | 编译静态 ELF，7 个测试，`Hello --dry-run`；下载 Reims Linux bundle 跑 `reims-ctl --version` / `--help` / `doctor` |
-| `windows-x86_64` | `windows-latest` + MSYS2 UCRT64 gcc | 编译 `macapp-launcher.exe`，7 个测试，`Hello.exe --dry-run`；下载 Reims Windows bundle 跑 `reims-ctl.exe --version` / `--help` / `doctor` |
-| `windows-exe-on-linux-wine` | `ubuntu-24.04` + `gcc-mingw-w64-x86-64` + `wine64` | 用 MinGW 交叉编出 Windows PE `Hello.exe`，在 Linux 的 Wine 下执行 `--dry-run`，验证 Windows 可执行文件能在 Linux 用户态运行 |
+| `linux-x86_64` | `ubuntu-24.04` | 编译静态 ELF；7 个 Python 单测；`Hello --dry-run`；用 `packager/tests/mock_reims.c` 编出的假 `reims-ctl` 跑真实模式全流程（`list --json` → `create` → 后台 `start` → 等 `isc.pre-eacs`/`aux.pre-eacs` 首次启动标记消失 → `send` → `payload delivered`）；下载 Reims Linux bundle 跑 `--version` / `--help` / `doctor`（runner 无 GPU/KVM，doctor 退出码 1）与 `list --json` |
+| `windows-x86_64` | `windows-latest` + MSYS2 UCRT64 gcc | 编译 `macapp-launcher.exe` 和 `mock-reims.exe`；7 个单测；mock 真实模式全流程通过（验证 Windows `CreateProcessA` 后台启动、`aux.pre-eacs` 保留名处理）；`Hello.exe --dry-run`；Reims Windows bundle smoke（`doctor` 报 `FAIL vulkan: no GPU found`，退出码 1） |
+| `windows-exe-on-linux-wine` | `ubuntu-24.04` + `gcc-mingw-w64-x86-64` + `wine64`（Wine 9.0） | MinGW 交叉编译 Windows PE `Hello.exe` 与 `mock-reims.exe`；Wine 下 `--dry-run` 通过；再用 Windows `Z:\...` 路径跑完整 mock 真实模式（create → 后台 start → 等首次启动完成 → send → `payload delivered`），验证 Windows PE 能在 Linux 用户态跑完整打包流程 |
+| `macos-arm64` | `macos-15` + Apple Silicon | 原生 `cc` 编译 launcher 并跑 7 个单测；用 `osacompile` 生成真实 `Greet.app` → `macapp_pack.py pack` → `--dry-run` / `--where` → `ditto -x -k` 解压 → 验证 `Install Greet.command` 可执行且 `bash -n` 通过 → 用 `MACAPP_TARGET_DIR=... MACAPP_NO_OPEN=1` 运行安装脚本 → 验证安装出的 `Greet.app/Contents/MacOS/applet` 存在、可执行且是 Mach-O universal 二进制 |
 
 **重要事实**：
 
+- 上述 mock 真实模式只针对测试用假 `reims-ctl`（`packager/tests/mock_reims.c` 模拟 VM 目录、状态文件和首次启动标记），**不是**真实启动 macOS VM。
 - 上游 Reims Windows / Linux 预编译 QEMU **没有**本仓库 `patches/qemu/0001` 添加的命名 `apple-m4` CPU 模型。Windows 路线使用 Reims 自带的 `qemu-system-aarch64`（`vmapple`，arm64 macOS 客体，x86-64 宿主走 TCG）；带 `apple-m4` 命名模型的 QEMU 只在 Linux 侧自行构建验证过。
-- GitHub 托管 Runner 没有可用 GPU（Vulkan）/ WHPX 嵌套虚拟化，所以 CI 只验证到打包、解压、CLI `doctor` / 版本 smoke；没有在 CI 上真实启动 macOS 桌面或安装应用。
-- 真实启动后的自动化仅到“把载荷送进只读光盘”；解压并双击 `Install .command` 需要用户在 macOS 桌面完成一次（首次还要完成 Setup Assistant）。未实现 guest 内全自动安装/启动。
+- GitHub 托管 Runner 没有可用 GPU（Vulkan）/ WHPX 嵌套虚拟化：Linux Runner 还缺内核 7.2+ / `/dev/kvm` / `/dev/udmabuf`，所以两个 `doctor` 都是退出码 1；CI 没有真实启动 macOS 桌面，也没有在真实 Reims VM 里运行过任何 `.app`。
+- `macos-arm64` job 验证的是“在真实 macOS 上打包、解压并执行 Install 脚本”，不等同于 Reims 虚拟机启动或应用在客体内运行。
+- 真实启动后的自动化仅到“把载荷送进只读光盘”；解压并双击 `Install .command`（以及首次 Setup Assistant）需要用户在 macOS 桌面完成一次。未实现 guest 内全自动安装/启动。
 
 ## 测试
 
@@ -109,7 +119,7 @@ python3 packager/tests/test_packager.py \
   --artifacts /tmp/macapp-build/artifacts
 ```
 
-7 个测试覆盖：arm64 `.app` 分析、fat universal 分析、仅 x86 警告、`.dmg` 透传、打包 + zip 内 `Install .command` + `--dry-run`、`--print-plan`、mock `reims-ctl` 首次建 VM / 运行中发送两阶段流程、未知参数与空模板报错。POSIX 下 mock 测试只在 Linux/macOS 运行（Windows 跳过 shell mock）。
+7 个测试覆盖：arm64 `.app` 分析、fat universal 分析、仅 x86 警告、`.dmg` 透传、打包 + zip 内 `Install .command` + `--dry-run`、`--print-plan`、mock `reims-ctl` 自动启动/等待首次启动/发送流程、`--no-start` 对 stopped VM 返回 3、`--ipsw` 与 `MACAPP_IPSW` 覆盖、未知参数与空模板报错。测试内的 mock 在 POSIX 用 shell 脚本，在 Windows/macOS CI 另有 `mock_reims.c` 编译的真实可执行文件做全流程验证。
 
 ## 许可
 

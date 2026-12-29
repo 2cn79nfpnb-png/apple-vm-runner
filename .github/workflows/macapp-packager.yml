@@ -309,5 +309,5 @@ jobs:
             build/hello-dry-run.log
             build/pack-greet.log
             build/greet-dry-run.log
-            build/installed-bundle-id.txt
+            build/installed-bundle-info.txt
           if-no-files-found: error

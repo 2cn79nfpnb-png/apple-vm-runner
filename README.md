@@ -28,7 +28,7 @@
 | `scripts/test-install-dryrun.sh` | 7 阶段 mock 安装测试（本地/CI 已通过） |
 | `extras/stela-vm-uefi/` | 可选 Stela x86_64 UEFI 实验（不参与 macOS 启动）；工作流 `stela-vm-uefi-optional.yml` |
 | `packager/` | `macapp-pack`：把 macOS `.app`/`.dmg` 打成 Windows/Linux 单文件自解压启动器，经 Reims `reims-ctl` 送进运行中的 arm64 macOS VM；见 [packager/README.md](packager/README.md) |
-| `.github/workflows/macapp-packager.yml` | Windows 原生 / Linux x86-64 / Linux Wine 跑 Windows PE 三 job 验证打包器 |
+| `.github/workflows/macapp-packager.yml` | Windows 原生 / Linux x86-64 / Linux Wine 跑 Windows PE / macOS arm64 四 job 验证打包器 |
 | `bench/` | 固定工作量 ARM64 机器码基准（`suite.S`、`native_bench.c`） |
 | `CHANGELOG.md` | 版本变更记录 |
 
@@ -60,8 +60,9 @@ bash scripts/test-install-dryrun.sh
 
 把 macOS `.app`/`.dmg` 与自解压启动器合成一个 `.exe`（或 Linux ELF）：静态分析 Mach-O、架构切片、私有框架/Metal 符号；真实运行时利用 Reims `reims-ctl` 创建 arm64 Apple Silicon macOS VM 并发送到运行中的只读 `Files` 光盘。详见 [packager/README.md](packager/README.md)。
 
-- CI run [52537838369](https://github.com/2cn79nfpnb-png/apple-vm-runner/actions/runs/52537838369) 三个 job 全部通过：`windows-x86_64`（MSYS2 gcc 编 `macapp-launcher.exe`、测试、Reims Windows CLI smoke）、`linux-x86_64`（静态 ELF、测试、Reims Linux CLI smoke）、`windows-exe-on-linux-wine`（Windows PE 在 Ubuntu Wine 下 `--dry-run` 通过）。
-- 诚实边界：Windows 版使用上游 Reims 预编译 QEMU（不含本仓库 `apple-m4` 命名 CPU 模型，走 `vmapple` TCG）；GitHub Runner 无 GPU/WHPX，未在 CI 上真实启动 macOS 桌面；首次建 VM 后需完成一次 Setup Assistant，启动后再次运行启动器把载荷送进 `/Volumes/Files`，再在 macOS 内双击 `Install <name>.command` 安装并打开。
+- 启动器 0.3.0 自动完成 `list --json` → 缺 VM 时 `create` → 后台 `start` → 轮询等待运行中且 arm64 首次启动完成（`isc.pre-eacs`/`aux.pre-eacs` 两个普通文件消失；Windows 上处理 `aux.pre-eacs` 保留设备名）→ `send`，支持 `--no-start` / `--timeout` / `--poll` / `--ipsw`、`MACAPP_IPSW`、`MACAPP_CACHE_DIR`。完整 CLI 与流程见 [packager/README.md](packager/README.md)。
+- CI 工作流四个 job：Linux 静态 ELF、Windows 原生（MSYS2 UCRT64）、Linux Wine 运行 Windows PE、macOS arm64 原生（`osacompile` 真 `.app` → 打包 → Install `.command`）。Linux / Windows / Wine 三个 job 都用 `packager/tests/mock_reims.c` 跑完整 mock 自动启动流程并验证 `payload delivered`；最新 run 与日志见 GitHub Actions。
+- 诚实边界：Windows 版使用上游 Reims 预编译 QEMU（不含本仓库 `apple-m4` 命名 CPU 模型，走 `vmapple` TCG）；GitHub Runner 无 GPU/Vulkan/KVM/WHPX，`doctor` 在 Windows 报 `FAIL vulkan`、在 Linux 报内核/kvm/udmabuf/vulkan 失败（退出码均为 1），未在 CI 上真实启动 macOS 桌面；mock 全流程通过不等于真实 Reims VM 已启动或 `.app` 已在 macOS 客体内运行。真实使用仍需完成一次 Setup Assistant，在 macOS 内打开 `/Volumes/Files` 解压并双击 `Install <name>.command`（或打开 `.dmg`）。
 
 ## 状态与边界（诚实声明）
 
