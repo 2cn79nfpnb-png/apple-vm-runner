@@ -54,7 +54,7 @@ jobs:
           set -e
           run_one() {
             bin="$1"; tag="$2"; i="$3"
-            timeout 120 "$bin" -L "$PWD/bios" -machine virt -cpu apple-m4 -m 256M \
+            timeout 120 "$bin" -nodefaults -machine virt -cpu apple-m4 -m 256M \
               -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
               -semihosting-config enable=on,target=native > "suite-$tag-$i.log" 2>&1 || true
             if ! grep -q 'suite_done' "suite-$tag-$i.log"; then echo "--- $tag-$i failed:"; tail -20 "suite-$tag-$i.log"; fi
