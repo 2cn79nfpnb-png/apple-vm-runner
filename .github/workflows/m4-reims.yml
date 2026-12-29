@@ -56,7 +56,7 @@ jobs:
           git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
           mkdir qemu-build && cd qemu-build
           ../qemu/configure --target-list=aarch64-softmmu \
-            --disable-pie --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
+            --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user \
@@ -82,7 +82,7 @@ jobs:
           set -o pipefail
           cd qemu-build
           ../qemu/configure --target-list=aarch64-softmmu \
-            --disable-pie --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
+            --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user \
