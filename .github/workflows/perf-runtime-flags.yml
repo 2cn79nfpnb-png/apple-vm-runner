@@ -22,14 +22,14 @@ jobs:
         run: |
           mkdir qemu
           gh run download 52333930474 -R "$GITHUB_REPOSITORY" -n qemu-system-aarch64-apple-m4 -D qemu
-          chmod +x qemu/qemu-system-aarch64
+          chmod +x qemu/qemu-build/qemu-system-aarch64
       - name: Benchmark thread=single vs multi vs default
         run: |
           set -e
           run_one() {
             mode="$1"; log="$2"
             if [ "$mode" = default ]; then ACC=""; else ACC="-accel tcg,thread=$mode"; fi
-            timeout 120 ./qemu/qemu-system-aarch64 $ACC -machine virt -cpu apple-m4 -m 256M \
+            timeout 120 ./qemu/qemu-build/qemu-system-aarch64 $ACC -machine virt -cpu apple-m4 -m 256M \
               -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
               -semihosting-config enable=on,target=native > "$log" 2>&1
           }
