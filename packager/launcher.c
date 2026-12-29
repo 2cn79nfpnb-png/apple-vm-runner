@@ -588,11 +588,51 @@ static int file_exists(const char *path) {
 }
 
 /* True only for a regular file. On Windows `aux.pre-eacs` is a reserved device
- * name, and `_access("...\\aux.pre-eacs")` succeeds even when no file exists;
- * stat + S_ISREG refuses the device. */
+ * name, so plain `_access`/`stat` on it hits the AUX device instead of the file
+ * that Reims stores in the VM directory. Query the verbatim path first and fall
+ * back to enumerating the directory (Wine and Windows both honour `\\?\`). */
 static int regular_file_exists(const char *path) {
+#ifdef _WIN32
+    char vp[PATH_MAX + 16];
+    DWORD attrs;
+    if (strlen(path) + 5 < sizeof(vp) &&
+        path[0] && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+        snprintf(vp, sizeof(vp), "\\\\?\\%s", path);
+        attrs = GetFileAttributesA(vp);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return 1;
+    }
+    attrs = GetFileAttributesA(path);
+    if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return 1;
+    {
+        char dir[PATH_MAX], pat[PATH_MAX + 8];
+        const char *base = NULL, *q;
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+        for (q = path; *q; q++)
+            if (*q == '\\' || *q == '/') base = q;
+        if (!base || base == path) return 0;
+        if ((size_t)(base - path) + 3 >= sizeof(dir)) return 0;
+        memcpy(dir, path, (size_t)(base - path));
+        dir[base - path] = '\0';
+        snprintf(pat, sizeof(pat), "%s/*", dir);
+        h = FindFirstFileA(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                _stricmp(fd.cFileName, base + 1) == 0) {
+                FindClose(h);
+                return 1;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return 0;
+#else
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+#endif
 }
 
 static void sleep_ms(unsigned int ms) {

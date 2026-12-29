@@ -29,6 +29,31 @@
 #define SLEEP_MS(ms) usleep((useconds_t)(ms) * 1000)
 #endif
 
+/* Build a verbatim path on Windows so `aux.pre-eacs` is created as a real file
+ * rather than opening the AUX device. */
+static const char *verbatim_path(const char *p, char *buf, size_t bufsz) {
+#ifdef _WIN32
+    if (p[0] && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) {
+        snprintf(buf, bufsz, "\\\\?\\%s", p);
+        return buf;
+    }
+#else
+    (void)buf;
+    (void)bufsz;
+#endif
+    return p;
+}
+
+static FILE *open_marker(const char *p, const char *mode) {
+    char vb[4096];
+    return fopen(verbatim_path(p, vb, sizeof(vb)), mode);
+}
+
+static void remove_marker(const char *p) {
+    char vb[4096];
+    remove(verbatim_path(p, vb, sizeof(vb)));
+}
+
 static int file_exists(const char *p) {
 #ifdef _WIN32
     return _access(p, 0) == 0;
@@ -161,20 +186,20 @@ int main(int argc, char **argv) {
         MKDIR(vmdir);
         join_path(marker, sizeof(marker), vmdir, "isc.pre-eacs");
         {
-            FILE *f = fopen(marker, "wb");
+            FILE *f = open_marker(marker, "wb");
             if (f) fclose(f);
         }
         join_path(marker, sizeof(marker), vmdir, "aux.pre-eacs");
         {
-            FILE *f = fopen(marker, "wb");
+            FILE *f = open_marker(marker, "wb");
             if (f) fclose(f);
         }
         write_state("running-firstboot");
         SLEEP_MS(800);
         join_path(marker, sizeof(marker), vmdir, "isc.pre-eacs");
-        remove(marker);
+        remove_marker(marker);
         join_path(marker, sizeof(marker), vmdir, "aux.pre-eacs");
-        remove(marker);
+        remove_marker(marker);
         write_state("running");
         return 0;
     }

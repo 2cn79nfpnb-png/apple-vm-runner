@@ -294,8 +294,8 @@ jobs:
           MACAPP_TARGET_DIR="$PWD/build/Applications" MACAPP_NO_OPEN=1 "build/unzipped/Install Greet.command"
           test -d build/Applications/Greet.app
           test -x build/Applications/Greet.app/Contents/MacOS/applet
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Applications/Greet.app/Contents/Info.plist | tee build/installed-bundle-id.txt
-          file build/Applications/Greet.app/Contents/MacOS/applet | tee -a build/installed-bundle-id.txt
+          plutil -p build/Applications/Greet.app/Contents/Info.plist | tee build/installed-bundle-info.txt
+          file build/Applications/Greet.app/Contents/MacOS/applet | tee -a build/installed-bundle-info.txt
 
       - name: Upload macOS results
         uses: actions/upload-artifact@v4
