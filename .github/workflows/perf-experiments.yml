@@ -1,0 +1,111 @@
+name: perf-experiments
+
+# Manual A/B experiments for QEMU TCG build/runtime options.  Each matrix
+# entry builds the same patched Reims QEMU and reports raw QEMU suite medians;
+# use the official m4-reims-qemu workflow for the final native-normalized
+# percentage report.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pending8
+            extra_cflags: "-DTCG_GLOBAL_MAX_PENDING=8"
+            configure_extra: ""
+            cc: ""
+          - name: lto
+            extra_cflags: ""
+            configure_extra: "--enable-lto"
+            cc: ""
+          - name: clang
+            extra_cflags: ""
+            configure_extra: ""
+            cc: "clang"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config python3 python3-venv \
+            git curl xz-utils bzip2 flex bison clang \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev zlib1g-dev
+      - name: Clone and patch QEMU
+        run: |
+          git init qemu
+          cd qemu
+          git remote add origin https://github.com/steelbrain/qemu-reims-vgpu.git
+          git fetch --depth=1 origin 3a2c4990d8e66cb0d08fb022151f24d256d1fec9
+          git checkout --detach FETCH_HEAD
+          for p in ../patches/qemu/0001-*.patch ../patches/qemu/0002-*.patch ../patches/qemu/0003-*.patch; do
+            [ -e "$p" ] || continue
+            git apply "$p"
+          done
+      - name: Configure
+        env:
+          EXTRA_CFLAGS: ${{ matrix.extra_cflags }}
+          CONFIGURE_EXTRA: ${{ matrix.configure_extra }}
+          CC_SEL: ${{ matrix.cc }}
+        run: |
+          set -o pipefail
+          mkdir qemu-build && cd qemu-build
+          if [ -n "$CC_SEL" ]; then export CC="$CC_SEL" CXX="${CC_SEL}++"; fi
+          FLAGS="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none $EXTRA_CFLAGS"
+          ../qemu/configure --target-list=aarch64-softmmu \
+            --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
+            --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
+            --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
+            --disable-bsd-user --disable-linux-user $CONFIGURE_EXTRA \
+            --extra-cflags="$FLAGS" 2>&1 | tail -15
+          test -f build.ninja
+      - name: Build
+        run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
+      - name: Verify and benchmark
+        run: |
+          timeout 60 ./qemu-build/qemu-system-aarch64 -machine virt -cpu apple-m4 -m 256M \
+            -kernel bench/verify.elf -display none -serial stdio -monitor none -no-reboot \
+            -semihosting-config enable=on,target=native 2>&1 | tee verify.log
+          grep -q 'verify_checksum' verify.log
+          for i in 1 2 3; do
+            timeout 120 ./qemu-build/qemu-system-aarch64 -machine virt -cpu apple-m4 -m 256M \
+              -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
+              -semihosting-config enable=on,target=native 2>&1 | tee "suite-$i.log"
+          done
+          python3 - <<'PY'
+          import re,glob,statistics,ast
+          names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
+          rows={n:[] for n in names}; freq=None
+          for f in sorted(glob.glob('suite-*.log')):
+              for line in open(f,errors='replace'):
+                  line=line.strip()
+                  if line.startswith('freq '): freq=int(line.split()[1])
+                  m=re.match(r'^(alu_chain|alu_ilp|branch|neon|fp|memcpy)\s+(\d+)\s*$', line)
+                  if m: rows[m.group(1)].append(int(m.group(2)))
+          med={n:statistics.median(v) for n,v in rows.items() if v}
+          print('freq_hz:',freq)
+          print('median_ticks:',med)
+          if freq:
+              sec={n:round(v/freq,6) for n,v in med.items()}
+              print('median_seconds:',sec)
+              open('suite-medians.txt','w').write(repr({'freq_hz':freq,'ticks':med,'seconds':sec}))
+          else:
+              raise SystemExit('no freq')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-exp-${{ matrix.name }}
+          path: |
+            suite-medians.txt
+            verify.log
+            suite-*.log
+          if-no-files-found: error
