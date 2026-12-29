@@ -19,9 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: lto
+          - name: nopie
             extra_cflags: ""
-            configure_extra: "--enable-lto"
+            configure_extra: "--disable-pie"
+            extra_ldflags: "-no-pie"
             cc: ""
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +48,7 @@ jobs:
         env:
           EXTRA_CFLAGS: ${{ matrix.extra_cflags }}
           CONFIGURE_EXTRA: ${{ matrix.configure_extra }}
+          EXTRA_LDFLAGS: ${{ matrix.extra_ldflags }}
           CC_SEL: ${{ matrix.cc }}
         run: |
           set -o pipefail
@@ -58,7 +60,7 @@ jobs:
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user $CONFIGURE_EXTRA \
-            --extra-cflags="$FLAGS" 2>&1 | tail -15
+            --extra-cflags="$FLAGS" --extra-ldflags="$EXTRA_LDFLAGS" 2>&1 | tail -15
           test -f build.ninja
       - name: Build
         run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
