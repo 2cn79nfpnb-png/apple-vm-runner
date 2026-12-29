@@ -22,6 +22,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libslirp0 libfdt1 libpixman-1-0
           lscpu | grep -E 'Model name|Architecture|CPU\(s\)|MHz|Vendor' || true
           uname -a
+      - name: Provide minimal firmware search dir for uploaded artifact
+        run: mkdir -p bios && : > bios/efi-virtio.rom
       - name: Download built QEMU from run 52333930474
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,7 +37,7 @@ jobs:
           run_one() {
             mode="$1"; log="$2"
             if [ "$mode" = default ]; then ACC=""; else ACC="-accel tcg,thread=$mode"; fi
-            timeout 120 ./qemu/qemu-build/qemu-system-aarch64 $ACC -machine virt -cpu apple-m4 -m 256M \
+            timeout 120 ./qemu/qemu-build/qemu-system-aarch64 $ACC -L "$PWD/bios" -machine virt -cpu apple-m4 -m 256M \
               -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
               -semihosting-config enable=on,target=native > "$log" 2>&1 || true
             if ! grep -q 'suite_done' "$log"; then echo "--- $log failed:"; tail -20 "$log"; fi
