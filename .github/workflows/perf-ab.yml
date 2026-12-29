@@ -1,0 +1,91 @@
+name: perf-ab
+
+# Same-runner A/B: download previously built QEMU binaries and benchmark them
+# alternately on one host, eliminating GitHub-runner host CPU variance.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_a:
+        description: "run id for binary A (baseline)"
+        default: "52333930474"
+      run_b:
+        description: "run id for binary B (candidate)"
+        default: "52512432531"
+      artifact:
+        description: "artifact name containing qemu-build/qemu-system-aarch64"
+        default: "qemu-system-aarch64-apple-m4"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runtime deps and show host CPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libslirp0 libfdt1 libpixman-1-0
+          lscpu | grep -E 'Model name|Architecture|CPU\(s\)|MHz|Vendor' || true
+          uname -a
+      - name: Download both binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_A: ${{ inputs.run_a }}
+          RUN_B: ${{ inputs.run_b }}
+          ART: ${{ inputs.artifact }}
+        run: |
+          mkdir -p bin/a bin/b
+          gh run download "$RUN_A" -R "$GITHUB_REPOSITORY" -n "$ART" -D bin/a
+          gh run download "$RUN_B" -R "$GITHUB_REPOSITORY" -n "$ART" -D bin/b
+          A=$(find bin/a -name qemu-system-aarch64 -type f | head -1)
+          B=$(find bin/b -name qemu-system-aarch64 -type f | head -1)
+          chmod +x "$A" "$B"
+          echo "A=$A" >> "$GITHUB_ENV"; echo "B=$B" >> "$GITHUB_ENV"
+          sha256sum "$A" "$B"
+      - name: Alternating A/B benchmark (8 rounds each)
+        run: |
+          set -e
+          run_one() {
+            bin="$1"; tag="$2"; i="$3"
+            timeout 120 "$bin" -machine virt -cpu apple-m4 -m 256M \
+              -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
+              -semihosting-config enable=on,target=native > "suite-$tag-$i.log" 2>&1
+          }
+          for i in 1 2 3 4 5 6 7 8; do
+            if [ $((i % 2)) -eq 1 ]; then
+              run_one "$A" a "$i"; run_one "$B" b "$i"
+            else
+              run_one "$B" b "$i"; run_one "$A" a "$i"
+            fi
+          done
+          python3 - <<'PY'
+          import re,glob,statistics
+          names=['alu_chain','alu_ilp','branch','neon','fp','memcpy']
+          res={}
+          for tag in ['a','b']:
+              rows={n:[] for n in names}; freq=None
+              for f in sorted(glob.glob(f'suite-{tag}-*.log')):
+                  for line in open(f,errors='replace'):
+                      line=line.strip()
+                      if line.startswith('freq '): freq=int(line.split()[1])
+                      m=re.match(r'^(alu_chain|alu_ilp|branch|neon|fp|memcpy)\s+(\d+)\s*$', line)
+                      if m: rows[m.group(1)].append(int(m.group(2)))
+              res[tag]={n:statistics.median(v)/freq for n,v in rows.items() if v}
+              print(tag,'seconds',{k:round(v,6) for k,v in res[tag].items()})
+          print('speedup B vs A (A_time/B_time):')
+          for n in names:
+              print(f'  {n}: {res["a"][n]/res["b"][n]:.3f}x  ({(1-res["b"][n]/res["a"][n])*100:+.1f}%)')
+          import math
+          gm=math.exp(sum(math.log(res['a'][n]/res['b'][n]) for n in names)/len(names))
+          print(f'geomean speedup B/A: {gm:.3f}x')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-ab-logs
+          path: suite-*.log
+          if-no-files-found: error
