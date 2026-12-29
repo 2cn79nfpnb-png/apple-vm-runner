@@ -60,11 +60,17 @@ jobs:
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user \
-            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none" 2>&1 | tail -25
+            --extra-cflags="-O3 -march=x86-64-v3 -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none" 2>&1 | tail -25
           test -f build.ninja
 
-      - name: Build qemu-system-aarch64
-        run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
+      - name: Build qemu-system-aarch64 (portable x86-64-v3)
+        run: |
+          ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
+          if objdump -d qemu-build/qemu-system-aarch64 | grep -q '%zmm'; then
+            echo "::error::portable build unexpectedly uses AVX-512 (zmm) instructions" >&2
+            exit 1
+          fi
+          echo "portable check: no AVX-512 zmm instructions; requires x86-64-v3 (AVX2/FMA/BMI2)"
 
       - name: Verify -cpu apple-m4 is registered
         run: |

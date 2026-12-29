@@ -1,4 +1,4 @@
-name: stela-vm-uefi
+name: stela-vm-uefi-optional
 
 # Build the VM-only Stela UEFI image from garvitsurana271/stambha:
 #   * removes nouveau/NVK from the default UEFI feature set (feature `nouveau`
@@ -13,8 +13,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "stela-vm-uefi/**"
-      - ".github/workflows/stela-vm-uefi.yml"
+      - "extras/stela-vm-uefi/**"
+      - ".github/workflows/stela-vm-uefi-optional.yml"
 
 permissions:
   contents: read
@@ -37,8 +37,8 @@ jobs:
           git remote add origin "$STAMBHA_REPO"
           git fetch --depth=1 origin "$STAMBHA_COMMIT"
           git checkout --detach FETCH_HEAD
-          git apply --check ../stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch
-          git apply ../stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch
+          git apply --check ../extras/stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch
+          git apply ../extras/stela-vm-uefi/patches/0001-stela-vm-only-uefi.patch
           grep -n '^vm = \|^nouveau = \|^default = ' crates/stela-boot/Cargo.toml
 
       - name: Install UEFI/QEMU build tools
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stela-vm-uefi
+          name: stela-vm-uefi-optional
           path: |
             dist/stela-vm.efi
             dist/stela-vm-uefi.img
