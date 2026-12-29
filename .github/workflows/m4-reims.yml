@@ -66,11 +66,20 @@ jobs:
       - name: Build qemu-system-aarch64 (portable x86-64-v3)
         run: |
           ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
-          zmm_count="$(objdump -d qemu-build/qemu-system-aarch64 | grep -c '%zmm' || true)"
+          objdump -d qemu-build/qemu-system-aarch64 > qemu.disasm
+          zmm_count="$(grep -c '%zmm' qemu.disasm || true)"
           echo "zmm_instruction_count=$zmm_count"
           if [ "$zmm_count" -gt 0 ]; then
-            echo "::warning::portable build contains $zmm_count zmm instructions; inspect below"
-            objdump -d qemu-build/qemu-system-aarch64 | grep -B4 -A2 '%zmm' | head -80 || true
+            # Some upstream files (e.g. migration/xbzrle.c) carry a separate
+            # AVX-512 function selected at runtime via CPUID.  That is safe on
+            # non-AVX-512 hosts; reject only zmm use outside such avx512 symbols.
+            awk '/^[0-9a-f]+ <.*>:/ {fn=$2} /%zmm/ {print fn}' qemu.disasm | sort -u > zmm-fns.txt
+            cat zmm-fns.txt
+            if grep -vqi 'avx512' zmm-fns.txt; then
+              echo "::error::portable build uses AVX-512 outside runtime-dispatched avx512 symbols" >&2
+              exit 1
+            fi
+            echo "portable check: zmm only in runtime-dispatched avx512 symbols (safe on x86-64-v3)"
           else
             echo "portable check: no AVX-512 zmm instructions; requires x86-64-v3 (AVX2/FMA/BMI2)"
           fi
