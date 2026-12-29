@@ -86,7 +86,7 @@ jobs:
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user \
-            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none -fprofile-use=/tmp/qprof -fprofile-correction" 2>&1 | tail -20
+            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none -fprofile-use=/tmp/qprof -fprofile-correction -Wno-coverage-mismatch -Wno-missing-profile" 2>&1 | tail -20
           test -f build.ninja
           ninja -C . -j"$(nproc)" qemu-system-aarch64
 

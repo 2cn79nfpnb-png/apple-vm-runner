@@ -1,24 +1,27 @@
 --- a/fpu/softfloat.c
 +++ b/fpu/softfloat.c
-@@ -2109,9 +2109,63 @@
+@@ -2109,9 +2109,69 @@
      return float32_addsub(a, b, s, hard_f32_sub, soft_f32_sub);
  }
  
 +/*
-+ * Fast path for exact double-precision additions under round-to-nearest-even.
++ * Fast path for finite normal double-precision additions under round-to-nearest-even.
 + *
 + * QEMU's existing hardfloat path only runs when float_flag_inexact is already
 + * set, because it relies on the host FPU to raise INEXACT for subsequent
 + * operations.  Most integer-like / small-fraction workloads (and loops such as
 + * the fadd benchmark) never set INEXACT, so they take the full softfloat path
-+ * on every addition.  Here we use the host FPU only when we can prove the sum
-+ * is finite, normal and exact: no exception flags need to be raised.  Anything
-+ * else falls through to softfloat unchanged.
++ * on every addition.  Here we use the host FPU whenever both inputs and the
++ * rounded result are finite normal numbers under round-to-nearest-even.  The
++ * host result is then correctly rounded; TwoSum tells us whether the addition
++ * was exact, and only in the inexact case do we raise float_flag_inexact.
++ * Zero, subnormal, infinite and NaN operands/results fall through to
++ * softfloat unchanged.
 + *
 + * TwoSum checks whether round-to-nearest a+b is exact:
 + *   s = a + b; v = s - a; e = (a - (s - v)) + (b - v); e == 0 iff exact.
 + */
-+static inline bool float64_add_exact_host(float64 xa, float64 xb, float64 *out)
++static inline bool float64_add_fast_host(float64 xa, float64 xb, float_status *s, float64 *out)
 +{
 +#if defined(__x86_64__) || defined(__aarch64__)
 +    union_float64 ua = { .s = xa };
@@ -42,12 +45,15 @@
 +    v = ur.h - ua.h;
 +    err = (ua.h - (ur.h - v)) + (ub.h - v);
 +    if (unlikely(err != 0.0)) {
-+        return false;
++        /* Finite normal operands + normal result + nearest-even: the
++           host result is the correctly rounded IEEE-754 sum; only the
++           inexact flag has to be recorded. */
++        float_raise(float_flag_inexact, s);
 +    }
 +    *out = ur.s;
 +    return true;
 +#else
-+    (void)xa; (void)xb; (void)out;
++    (void)xa; (void)xb; (void)s; (void)out;
 +    return false;
 +#endif
 +}
@@ -57,7 +63,7 @@
  {
 +    if (likely(s->float_rounding_mode == float_round_nearest_even)) {
 +        float64 r;
-+        if (likely(float64_add_exact_host(a, b, &r))) {
++        if (likely(float64_add_fast_host(a, b, s, &r))) {
 +            return r;
 +        }
 +    }
