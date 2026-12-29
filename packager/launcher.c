@@ -480,7 +480,7 @@ static int run_reims(const char *reims, const char *const *args, int nargs, int 
     char cmd[16384];
     char q[PATH_MAX + 32];
     size_t used = 0;
-    int i, rc;
+    int i;
     quote_arg(reims, q, sizeof(q));
     used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, "%s", q);
     for (i = 0; i < nargs; i++) {
@@ -489,21 +489,87 @@ static int run_reims(const char *reims, const char *const *args, int nargs, int 
         used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, " %s", q);
     }
 #ifdef _WIN32
-    if (used + 20 < sizeof(cmd))
-        used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, quiet ? " >NUL 2>NUL" : "");
+    {
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        HANDLE hIn = NULL, hOut = NULL, hErr = NULL;
+        DWORD code = 1;
+        BOOL ok;
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        if (quiet) {
+            SECURITY_ATTRIBUTES sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+            hIn = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            hOut = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            hErr = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        } else {
+            HANDLE src[3];
+            HANDLE dst[3] = { NULL, NULL, NULL };
+            int k;
+            src[0] = GetStdHandle(STD_INPUT_HANDLE);
+            src[1] = GetStdHandle(STD_OUTPUT_HANDLE);
+            src[2] = GetStdHandle(STD_ERROR_HANDLE);
+            for (k = 0; k < 3; k++) {
+                if (src[k] != NULL && src[k] != INVALID_HANDLE_VALUE &&
+                    DuplicateHandle(GetCurrentProcess(), src[k], GetCurrentProcess(), &dst[k],
+                                    0, TRUE, DUPLICATE_SAME_ACCESS)) {
+                    /* dst[k] is inheritable */
+                } else {
+                    SECURITY_ATTRIBUTES sa;
+                    memset(&sa, 0, sizeof(sa));
+                    sa.nLength = sizeof(sa);
+                    sa.bInheritHandle = TRUE;
+                    if (k == 0)
+                        dst[k] = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                             &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                    else
+                        dst[k] = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                             &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                }
+            }
+            hIn = dst[0];
+            hOut = dst[1];
+            hErr = dst[2];
+        }
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = hIn;
+        si.hStdOutput = hOut;
+        si.hStdError = hErr;
+        ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, quiet ? CREATE_NO_WINDOW : 0,
+                            NULL, NULL, &si, &pi);
+        if (quiet) {
+            if (hIn != NULL && hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+            if (hOut != NULL && hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
+            if (hErr != NULL && hErr != INVALID_HANDLE_VALUE) CloseHandle(hErr);
+        } else {
+            if (hIn != NULL) CloseHandle(hIn);
+            if (hOut != NULL) CloseHandle(hOut);
+            if (hErr != NULL) CloseHandle(hErr);
+        }
+        if (!ok) return -1;
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return (int)code;
+    }
 #else
-    if (used + 24 < sizeof(cmd))
-        used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, quiet ? " >/dev/null 2>&1" : "");
-#endif
-    rc = system(cmd);
-    if (rc == -1) return -1;
-#ifdef _WIN32
-    return rc;
-#else
-    return (rc >= 0 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
+    {
+        int rc;
+        if (quiet && used + 24 < sizeof(cmd))
+            snprintf(cmd + used, sizeof(cmd) - used, " >/dev/null 2>&1");
+        rc = system(cmd);
+        if (rc == -1) return -1;
+        return (rc >= 0 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
+    }
 #endif
 }
-
 
 #ifdef _WIN32
 #define POPEN _popen
