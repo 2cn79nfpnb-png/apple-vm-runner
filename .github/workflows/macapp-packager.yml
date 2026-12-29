@@ -72,34 +72,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Windows x86-64 launcher and run packager tests
-        shell: bash
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build Windows x86-64 launcher
+        shell: msys2 {0}
         run: |
-          mkdir -p build/artifacts
-          CC=""
-          for c in \
-            /c/msys64/ucrt64/bin/gcc.exe \
-            /c/msys64/mingw64/bin/gcc.exe \
-            /c/msys64/clang64/bin/clang.exe \
-            "/c/Program Files/Git/mingw64/bin/gcc.exe"; do
-            if [ -x "$c" ]; then CC="$c"; break; fi
-          done
-          if [ -z "$CC" ]; then
-            echo "No compiler in the usual MSYS2/Git locations; searching C:/msys64"
-            find /c/msys64 -maxdepth 4 -name 'gcc.exe' 2>/dev/null | head -10 || true
-            CC="$(find /c/msys64 -maxdepth 4 -name 'gcc.exe' 2>/dev/null | head -1)"
-          fi
-          echo "CC=$CC"
-          [ -n "$CC" ] || { echo "no MinGW gcc found"; exit 1; }
-          "$CC" -O2 -static -o build/macapp-launcher.exe packager/launcher.c
+          mkdir -p build
+          gcc -O2 -static -s -o build/macapp-launcher.exe packager/launcher.c
           ls -lh build/macapp-launcher.exe
           ./build/macapp-launcher.exe --version
-          python packager/tests/test_packager.py \
-            --launcher build/macapp-launcher.exe \
-            --artifacts build/artifacts | tee build/packager-test.log
-          ./build/artifacts/Hello.exe --dry-run | tee build/hello-dry-run.log
-          grep -q 'MacApp package: Hello' build/hello-dry-run.log
-          grep -q 'payload/hello.zip' build/hello-dry-run.log
+
+      - name: Run packager tests and build Hello.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/artifacts | Out-Null
+          python packager\tests\test_packager.py --launcher build\macapp-launcher.exe --artifacts build\artifacts | Tee-Object -FilePath build/packager-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\artifacts\Hello.exe --dry-run | Tee-Object -FilePath build/hello-dry-run.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Select-String -Path build\hello-dry-run.log -Pattern 'MacApp package: Hello' -Quiet
+          Select-String -Path build\hello-dry-run.log -Pattern 'payload/hello.zip' -Quiet
 
       - name: Smoke Reims Windows x86_64 CLI
         shell: pwsh
