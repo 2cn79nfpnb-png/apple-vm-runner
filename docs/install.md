@@ -6,7 +6,7 @@
 |---|---|---|---|
 | Apple Silicon Mac（macOS 26+） | `host`（HVF） | Reims vGPU（Metal） | 本安装脚本仅支持 Linux；macOS 请用 Reims 自己的 .dmg/App |
 | arm64 Linux + KVM（Linux 7.2+、`/dev/kvm`、`/dev/udmabuf`） | `host`（KVM，真实 ARM 核） | Reims vGPU（Vulkan/NVIDIA） | 同架构 KVM，硬件虚拟化，性能路径；`nvbridge` 自动写 `-cpu host` |
-| x86-64 Linux（Linux 7.2+、`/dev/udmabuf`） | `apple-m4`（TCG） | Reims vGPU（Vulkan/NVIDIA） | 能启动，CPU 慢，达不到 50% |
+| x86-64 Linux（Linux 7.2+、`/dev/udmabuf`） | `apple-m4`（TCG） | Reims vGPU（Vulkan/NVIDIA） | 能启动；微基准几何平均 21–28%（宿主而异），`alu_chain` 最高 55.7%，峰值吞吐项达不到 50% |
 | Windows（Hypervisor Platform） | `apple-m4`（TCG，arm64 guest） | Reims vGPU（Vulkan/NVIDIA） | 本脚本仅支持 Linux；Windows 用 Reims 自身命令 |
 
 Reims 的 Linux vGPU 要求内核 7.2+；Ubuntu 24.04 自带 6.8/6.14 需要升级内核，或使用 Ubuntu 26.04。NVIDIA 显卡建议 `vm.max_map_count` 调高（Reims doctor 会给建议值）。
