@@ -241,8 +241,14 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(payload.is_file())
         with zipfile.ZipFile(payload) as zf:
             names = zf.namelist()
+            self.assertIn("Install Hello.command", names)
             self.assertIn("Hello.app/Contents/Info.plist", names)
             self.assertIn("Hello.app/Contents/MacOS/Hello", names)
+            installer = zf.read("Install Hello.command").decode("utf-8")
+            self.assertIn("TARGET='/Applications/Hello.app'", installer)
+            self.assertIn('open "$TARGET"', installer)
+            info = zf.getinfo("Install Hello.command")
+            self.assertTrue((info.external_attr >> 16) & 0o111)
         manifest = json.loads((extracted / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema"], "macapp-pack/1")
         self.assertEqual(manifest["vm_name"], "macapp-hello")
@@ -254,21 +260,31 @@ class PackageTests(unittest.TestCase):
         if not IS_WINDOWS:
             mock = self.tmp / "mock-reims-ctl"
             log = self.tmp / "reims.log"
+            state = self.tmp / "running"
             mock.write_text(
                 "#!/bin/sh\n"
                 f'echo "$@" >> "{log}"\n'
-                'if [ "$1" = "show" ]; then exit 1; fi\n'
+                f'if [ "$1" = "show" ]; then [ -f "{state}" ] && exit 0 || exit 1; fi\n'
                 "exit 0\n",
                 encoding="utf-8",
             )
             mock.chmod(mock.stat().st_mode | stat.S_IXUSR)
+            # First run: VM missing -> create, then explain first-time start.
             res2 = run([str(out), "--reims-ctl", str(mock)], env=self.env)
             self.assertEqual(res2.returncode, 0, res2.stdout)
+            self.assertIn("First-time setup", res2.stdout)
             calls = log.read_text(encoding="utf-8")
             self.assertIn("show macapp-hello", calls)
             self.assertIn("create macapp-hello --ipsw latest", calls)
+            self.assertNotIn("send macapp-hello", calls)
+            # Second run while VM is running -> send payload.
+            state.write_text("running", encoding="utf-8")
+            res3 = run([str(out), "--reims-ctl", str(mock)], env=self.env)
+            self.assertEqual(res3.returncode, 0, res3.stdout)
+            self.assertIn("payload delivered", res3.stdout)
+            calls = log.read_text(encoding="utf-8")
             self.assertIn("send macapp-hello", calls)
-            self.assertIn("start macapp-hello", calls)
+            self.assertIn("hello.zip", calls)
 
     def test_pack_dmg_passthrough(self):
         dmg = self.tmp / "Demo.dmg"

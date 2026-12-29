@@ -495,9 +495,10 @@ static void print_plan(const Config *c, const char *dir, const char *reims) {
     printf("Reims VM:       %s (arm64 Apple Silicon macOS guest; x86-64 host uses TCG)\n", c->vm_name);
     printf("Payload:        %s\n", payload_path);
     printf("Planned commands:\n");
-    printf("  %s show %s || %s create %s --ipsw %s\n", prog, c->vm_name, prog, c->vm_name, c->ipsw);
-    printf("  %s send %s \"%s\"\n", prog, c->vm_name, payload_path);
-    printf("  %s start %s\n", prog, c->vm_name);
+    printf("  %s show %s || %s create %s --ipsw %s   # first run creates the VM\n", prog, c->vm_name, prog, c->vm_name, c->ipsw);
+    printf("  %s start %s%*s   # finish macOS Setup Assistant once\n", prog, c->vm_name, 6, "");
+    printf("  %s send %s \"%s\"   # while the VM is running\n", prog, c->vm_name, payload_path);
+    printf("Then in macOS: Finder > Files > unzip > double-click \"Install %s.command\".\n", c->name);
 }
 
 static void usage(void) {
@@ -533,7 +534,7 @@ int main(int argc, char **argv) {
             usage();
             return 0;
         } else if (strcmp(argv[i], "--version") == 0) {
-            printf("macapp-launcher 0.1.0\n");
+            printf("macapp-launcher 0.2.0\n");
             return 0;
         } else if (strcmp(argv[i], "--dry-run") == 0 || strcmp(argv[i], "--print-plan") == 0) {
             dry_run = 1;
@@ -630,7 +631,6 @@ int main(int argc, char **argv) {
         const char *show_args[2] = { "show", cfg.vm_name };
         const char *create_args[4] = { "create", cfg.vm_name, "--ipsw", cfg.ipsw };
         const char *send_args[3] = { "send", cfg.vm_name, payload_path };
-        const char *start_args[2] = { "start", cfg.vm_name };
         if (run_reims(reims, show_args, 2, 1) != 0) {
             printf("macapp: creating VM %s (IPSW: %s)...\n", cfg.vm_name, cfg.ipsw);
             rc = run_reims(reims, create_args, 4, 0);
@@ -638,21 +638,28 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "macapp: reims-ctl create failed (exit %d)\n", rc);
                 return rc ? rc : 1;
             }
-        } else {
-            printf("macapp: reusing VM %s\n", cfg.vm_name);
+            printf("\nmacapp: VM created. First-time setup:\n"
+                   "  1. run:  \"%s\" start %s\n"
+                   "  2. finish macOS Setup Assistant in the VM window.\n"
+                   "  3. while the VM is running, run this launcher again to send the app.\n",
+                   reims, cfg.vm_name);
+            return 0;
         }
+        printf("macapp: VM %s exists; sending payload to its read-only \"Files\" disc...\n", cfg.vm_name);
         rc = run_reims(reims, send_args, 3, 0);
         if (rc != 0) {
-            fprintf(stderr, "macapp: warning: could not send payload before start (exit %d); "
-                            "after macOS is ready run:\n  %s send %s \"%s\"\n",
-                    rc, reims, cfg.vm_name, payload_path);
+            fprintf(stderr,
+                    "macapp: the VM is not running (or the Files disc is still attached).\n"
+                    "Start it and run this launcher again:\n"
+                    "  \"%s\" start %s\n"
+                    "If macOS already has a Files disc mounted, eject it first and rerun.\n",
+                    reims, cfg.vm_name);
+            return 3;
         }
-        printf("macapp: starting VM %s...\n", cfg.vm_name);
-        rc = run_reims(reims, start_args, 2, 0);
-        if (rc != 0) {
-            fprintf(stderr, "macapp: reims-ctl start exited with %d\n", rc);
-            return rc ? rc : 1;
-        }
+        printf("\nmacapp: payload delivered.\n"
+               "In macOS open Finder > Files (/Volumes/Files), unzip the payload and\n"
+               "double-click \"Install %s.command\" (or open the .dmg when payload is a DMG).\n",
+               cfg.name);
     }
     return 0;
 }

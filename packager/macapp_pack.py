@@ -486,10 +486,42 @@ def analyze_input(path: Path) -> dict:
     )
 
 
-def zip_app_bundle(app_dir: Path, bundle_dir: str) -> bytes:
+def sh_single_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def make_installer_command(bundle_dir: str, display_name: str) -> bytes:
+    """A macOS .command helper placed beside the .app inside the payload zip."""
+    app_q = sh_single_quote(bundle_dir)
+    target = "/Applications/" + bundle_dir
+    target_q = sh_single_quote(target)
+    text = f"""#!/bin/bash
+# Installs the bundled app into /Applications and opens it.
+set -e
+cd "$(dirname "$0")"
+APP={app_q}
+TARGET={target_q}
+if [ ! -d "$APP" ]; then
+  echo "Missing $APP next to this script." >&2
+  exit 1
+fi
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+rm -rf "$TARGET"
+cp -R "$APP" "$TARGET"
+open "$TARGET"
+"""
+    return text.encode("utf-8")
+
+
+def zip_app_bundle(app_dir: Path, bundle_dir: str, display_name: str) -> bytes:
     """Create a zip that macOS Archive Utility can expand into <bundle_dir>."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        install_name = f"Install {display_name}.command"
+        zi = zipfile.ZipInfo(install_name)
+        zi.create_system = 3
+        zi.external_attr = (stat.S_IFREG | 0o755) << 16
+        zf.writestr(zi, make_installer_command(bundle_dir, display_name))
         for root, dirs, files in os.walk(app_dir, followlinks=False):
             dirs.sort()
             files.sort()
@@ -541,21 +573,31 @@ def build_payload_archive(entries: list[tuple[str, str, bytes]]) -> bytes:
 def make_readme(manifest: dict, payload_rel: str) -> bytes:
     text = f"""MacApp package: {manifest['name']}
 Bundle: {manifest.get('bundle_id') or '(dmg, not statically inspected)'}
-VM: macapp-{manifest['slug']} (arm64 macOS guest via Reims vGPU)
+VM: macapp-{manifest['slug']} (arm64 Apple Silicon macOS guest via Reims vGPU)
 
 This file is a self-extracting launcher.
   --dry-run    extract the payload, print the plan, do not start a VM
   --where      print the extraction directory
   --print-plan print the same plan as --dry-run
-  (no option)  create/reuse the Reims VM, send {payload_rel}, start it
+  (no option)  create the Reims VM if missing (first run), or send {payload_rel}
+               to the running VM's read-only "Files" disc (later runs)
 
-Reims vGPU (with reims-ctl) must be installed for real VM starts:
-  Windows: irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.ps1 | iex
-  Linux:   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh
+One-time setup:
+  1. Install Reims vGPU (reims-ctl):
+     Windows: irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.ps1 | iex
+     Linux:   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh
+  2. Run this launcher once. It creates VM macapp-{manifest['slug']} and downloads the
+     macOS IPSW via reims-ctl (about 25 GB, once per machine).
+  3. Start the VM with: reims-ctl start macapp-{manifest['slug']}
+     Finish macOS Setup Assistant (create a user, skip Apple ID if you like).
+  4. While the VM is running, run this launcher again. It sends {payload_rel} to
+     Finder > Files (/Volumes/Files). Unzip it, then double-click "Install {manifest['name']}.command"
+     to copy the app to /Applications and open it. A .dmg payload is sent as-is.
 
-The macOS IPSW is downloaded by reims-ctl on first use (about 25 GB, once per machine).
-Set MACAPP_IPSW to pick a version or a local IPSW path.  An Apple Silicon guest on
-an x86-64 host runs under QEMU TCG; expect slow CPU emulation.
+For an .app payload the zip contains the bundle and the Install .command helper.
+Gatekeeper: the helper removes com.apple.quarantine from the copied bundle.
+Set MACAPP_IPSW to pick a macOS version or a local IPSW path.  An Apple Silicon
+guest on an x86-64 host runs under QEMU TCG; expect slow CPU emulation.
 """
     return text.encode("utf-8")
 
@@ -584,8 +626,11 @@ def pack(input_path: Path, launcher_path: Path, output_path: Path, name: str | N
         if name and name != manifest["name"]:
             # Keep the on-disk bundle directory name; Finder shows the bundle name.
             pass
-        entries.append(("F", manifest["payload_file"], zip_app_bundle(app_dir, bundle_dir)))
+        entries.append(
+            ("F", manifest["payload_file"], zip_app_bundle(app_dir, bundle_dir, manifest["name"]))
+        )
         manifest["bundle_dir"] = bundle_dir
+        manifest["installer_command"] = f"Install {manifest['name']}.command"
 
     conf = "\n".join(
         [
