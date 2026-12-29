@@ -12,8 +12,11 @@ on:
       run_b:
         description: "run id for binary B (candidate)"
         default: "52512432531"
-      artifact:
-        description: "artifact name containing qemu-build/qemu-system-aarch64"
+      artifact_a:
+        description: "artifact name for binary A"
+        default: "qemu-system-aarch64-apple-m4"
+      artifact_b:
+        description: "artifact name for binary B"
         default: "qemu-system-aarch64-apple-m4"
 
 permissions:
@@ -37,11 +40,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_A: ${{ inputs.run_a }}
           RUN_B: ${{ inputs.run_b }}
-          ART: ${{ inputs.artifact }}
+          ART_A: ${{ inputs.artifact_a }}
+          ART_B: ${{ inputs.artifact_b }}
         run: |
           mkdir -p bin/a bin/b
-          gh run download "$RUN_A" -R "$GITHUB_REPOSITORY" -n "$ART" -D bin/a
-          gh run download "$RUN_B" -R "$GITHUB_REPOSITORY" -n "$ART" -D bin/b
+          gh run download "$RUN_A" -R "$GITHUB_REPOSITORY" -n "$ART_A" -D bin/a
+          gh run download "$RUN_B" -R "$GITHUB_REPOSITORY" -n "$ART_B" -D bin/b
           A=$(find bin/a -name qemu-system-aarch64 -type f | head -1)
           B=$(find bin/b -name qemu-system-aarch64 -type f | head -1)
           chmod +x "$A" "$B"
