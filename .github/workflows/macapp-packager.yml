@@ -236,8 +236,9 @@ jobs:
           printf 'running\n' > build/wine-mock/state.txt
           MOCK="$WINPWD\\build\\mock-reims.exe"
           echo "MOCK=$MOCK"
+          ls -la build/wine-mock build/wine-mock/vm || true
           set +e
-          timeout 60 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 20 --poll 1 > build/wine-real-test.log 2>&1
+          MACAPP_DEBUG=1 timeout 60 "$WINE" build/Hello.exe --reims-ctl "$MOCK" --timeout 20 --poll 1 > build/wine-real-test.log 2>&1
           rc=$?
           set -e
           echo "real-mode exit=$rc"

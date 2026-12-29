@@ -826,8 +826,14 @@ static int query_vm_state(const char *reims, const char *vm, VmInfo *vi) {
                     char marker[PATH_MAX + 32];
                     snprintf(marker, sizeof(marker), "%s/isc.pre-eacs", dir);
                     if (file_exists(marker)) vi->first_boot_left = 1;
+                    if (getenv("MACAPP_DEBUG"))
+                        fprintf(stderr, "macapp-debug: dir=%s marker=%s exists=%d\n",
+                                dir, marker, file_exists(marker));
                     snprintf(marker, sizeof(marker), "%s/aux.pre-eacs", dir);
                     if (file_exists(marker)) vi->first_boot_left = 1;
+                    if (getenv("MACAPP_DEBUG"))
+                        fprintf(stderr, "macapp-debug: marker=%s exists=%d\n",
+                                marker, file_exists(marker));
                 }
             }
             break;
