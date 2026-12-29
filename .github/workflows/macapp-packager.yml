@@ -109,9 +109,11 @@ jobs:
           if (-not $ctl) { throw 'reims-ctl.exe not found in Reims Windows archive' }
           "REIMS_CTL=$($ctl.FullName)" | Tee-Object -FilePath build/reims-win-smoke.log
           & $ctl.FullName --version | Tee-Object -FilePath build/reims-win-smoke.log -Append
-          $LASTEXITCODE = 0
           & $ctl.FullName --help *>&1 | Select-Object -First 50 | Tee-Object -FilePath build/reims-win-smoke.log -Append
-          "doctor exit: $LASTEXITCODE" | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          "--- reims-ctl doctor (GPU/WHPX may be absent on runner) ---" | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          & $ctl.FullName doctor *>&1 | Tee-Object -FilePath build/reims-win-smoke.log -Append
+          $doctorExit = $LASTEXITCODE
+          "doctor exit: $doctorExit" | Tee-Object -FilePath build/reims-win-smoke.log -Append
           .\build\artifacts\Hello.exe --dry-run --reims-ctl $ctl.FullName | Tee-Object -FilePath build/hello-dry-run-reims.log
 
       - name: Upload Windows results
