@@ -50,7 +50,7 @@ jobs:
           done
           grep -n 'apple-m4' target/arm/tcg/cpu64.c | head
 
-      - name: Configure aarch64-softmmu with TCG and Apple-M models (PGO stage 1 - instrument)
+      - name: Configure aarch64-softmmu with TCG and Apple-M models
         run: |
           set -o pipefail
           git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
@@ -60,35 +60,11 @@ jobs:
             --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
             --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
             --disable-bsd-user --disable-linux-user \
-            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none -fprofile-generate=/tmp/qprof" \
-            --extra-ldflags="-fprofile-generate=/tmp/qprof" 2>&1 | tail -25
+            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none" 2>&1 | tail -25
           test -f build.ninja
 
-      - name: Build qemu-system-aarch64 (PGO stage 1 - instrument)
+      - name: Build qemu-system-aarch64
         run: ninja -C qemu-build -j"$(nproc)" qemu-system-aarch64
-
-      - name: Collect PGO profile by running the benchmark suite once
-        run: |
-          mkdir -p /tmp/qprof
-          timeout 180 ./qemu-build/qemu-system-aarch64 -machine virt -cpu apple-m4 -m 256M \
-            -kernel bench/suite_qemu.elf -display none -serial stdio -monitor none -no-reboot \
-            -semihosting-config enable=on,target=native > profile-run.log 2>&1 || true
-          tail -8 profile-run.log
-          echo "gcda files: $(find /tmp/qprof -name '*.gcda' | wc -l)"
-          test "$(find /tmp/qprof -name '*.gcda' | wc -l)" -gt 50
-
-      - name: Reconfigure and rebuild qemu-system-aarch64 with PGO profile (stage 2)
-        run: |
-          set -o pipefail
-          cd qemu-build
-          ../qemu/configure --target-list=aarch64-softmmu \
-            --disable-werror --disable-docs --disable-gtk --disable-sdl --disable-vnc \
-            --disable-curses --disable-guest-agent --disable-tools --disable-usb-redir \
-            --disable-smartcard --disable-spice --disable-spice-protocol --disable-opengl \
-            --disable-bsd-user --disable-linux-user \
-            --extra-cflags="-O3 -march=native -g0 -fzero-call-used-regs=skip -fno-stack-protector -fno-plt -fcf-protection=none -fprofile-use=/tmp/qprof -fprofile-correction -Wno-coverage-mismatch -Wno-missing-profile" 2>&1 | tail -20
-          test -f build.ninja
-          ninja -C . -j"$(nproc)" qemu-system-aarch64
 
       - name: Verify -cpu apple-m4 is registered
         run: |
