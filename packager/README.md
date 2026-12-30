@@ -66,7 +66,30 @@ MyApp --ipsw VALUE       # 创建 VM 时传给 reims-ctl 的 IPSW（默认取 ma
 MyApp                    # 真实模式：缺 VM 则 create，未就绪则后台 start 并等待，然后 send
 ```
 
-环境变量：`MACAPP_IPSW` 覆盖 IPSW（优先级低于 `--ipsw`）；`MACAPP_CACHE_DIR` 覆盖缓存根目录；`MACAPP_DEBUG=1` 打印首次启动标记检查结果（stderr）。解压目录：Windows `%LOCALAPPDATA%\MacAppPackager\pkg-<hash>`；Linux `$XDG_DATA_HOME/macapp-packager/pkg-<hash>`（默认 `~/.local/share/macapp-packager`）；macOS `~/.local/share/macapp-packager`。启动器校验归档路径，拒绝绝对路径、`..`、冒号路径。
+环境变量：`MACAPP_IPSW` 覆盖 IPSW（优先级低于 `--ipsw`）；`MACAPP_CACHE_DIR` 覆盖缓存根目录；`MACAPP_DEBUG=1` 打印首次启动标记检查结果（stderr）。
+
+### 使用本地 IPSW（不重新下载约 25 GB）
+
+`reims-ctl create --ipsw` 原生支持本地文件路径（路径含 `/`、Windows `\`、或以 `.ipsw` 结尾即可按文件处理，文件必须存在），macapp-pack 会把该值原样传给 `reims-ctl`，不会把 IPSW 拷贝或嵌入 `.exe`：
+
+```bash
+# 一次性运行：临时指定本地 IPSW
+Hello-windows-x86_64.exe --dry-run --ipsw "D:\ISO\UniversalMac_14.6.1_23G93_Restore.ipsw"
+Hello-windows-x86_64.exe --ipsw "D:\ISO\UniversalMac_14.6.1_23G93_Restore.ipsw"
+
+# Linux / macOS
+./Hello-linux-x86_64 --ipsw "/path/UniversalMac_14.6.1_23G93_Restore.ipsw"
+
+# 环境变量方式
+export MACAPP_IPSW="/path/UniversalMac_14.6.1_23G93_Restore.ipsw"
+
+# 打包时固化本地路径（路径写入 macapp.conf，运行时机器上必须有同路径文件）
+python3 packager/macapp_pack.py pack MyApp.app \
+  --launcher macapp-launcher-windows-x86_64.exe --output MyApp.exe \
+  --ipsw "D:\ISO\UniversalMac_14.6.1_23G93_Restore.ipsw"
+```
+
+注意：`--ipsw`/`MACAPP_IPSW` 只在 VM **不存在**、需要 `reims-ctl create` 时生效；如果 `macapp-<slug>` 已存在，要先用 `reims-ctl delete macapp-<slug>` 删除旧 VM（或换 `--name` 生成新 VM 名）再运行。本地 IPSW 省去下载，但 IPSW 仍需是 Reims 支持的 macOS 14+ 版本，且 Reims 恢复流程对 Apple 签名票据/网络的依赖不变（不保证完全离线）。解压目录：Windows `%LOCALAPPDATA%\MacAppPackager\pkg-<hash>`；Linux `$XDG_DATA_HOME/macapp-packager/pkg-<hash>`（默认 `~/.local/share/macapp-packager`）；macOS `~/.local/share/macapp-packager`。启动器校验归档路径，拒绝绝对路径、`..`、冒号路径。
 
 ### 真实模式流程（0.3.0 自动启动）
 

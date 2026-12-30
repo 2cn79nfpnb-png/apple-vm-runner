@@ -60,7 +60,7 @@ bash scripts/test-install-dryrun.sh
 
 把 macOS `.app`/`.dmg` 与自解压启动器合成一个 `.exe`（或 Linux ELF）：静态分析 Mach-O、架构切片、私有框架/Metal 符号；真实运行时利用 Reims `reims-ctl` 创建 arm64 Apple Silicon macOS VM 并发送到运行中的只读 `Files` 光盘。详见 [packager/README.md](packager/README.md)。
 
-- 启动器 0.3.0 自动完成 `list --json` → 缺 VM 时 `create` → 后台 `start` → 轮询等待运行中且 arm64 首次启动完成（`isc.pre-eacs`/`aux.pre-eacs` 两个普通文件消失；Windows 上处理 `aux.pre-eacs` 保留设备名）→ `send`，支持 `--no-start` / `--timeout` / `--poll` / `--ipsw`、`MACAPP_IPSW`、`MACAPP_CACHE_DIR`。完整 CLI 与流程见 [packager/README.md](packager/README.md)。
+- 启动器 0.3.0 自动完成 `list --json` → 缺 VM 时 `create` → 后台 `start` → 轮询等待运行中且 arm64 首次启动完成（`isc.pre-eacs`/`aux.pre-eacs` 两个普通文件消失；Windows 上处理 `aux.pre-eacs` 保留设备名）→ `send`，支持 `--no-start` / `--timeout` / `--poll` / `--ipsw`、`MACAPP_IPSW`、`MACAPP_CACHE_DIR`。完整 CLI 与流程见 [packager/README.md](packager/README.md)。 支持用 `--ipsw` 或 `MACAPP_IPSW` 指定本地 IPSW 路径（也可在 `pack` 时用 `--ipsw PATH` 固化进包；不拷贝/嵌入 IPSW 文件，仅引用路径）。
 - CI 工作流四个 job：Linux 静态 ELF、Windows 原生（MSYS2 UCRT64）、Linux Wine 运行 Windows PE、macOS arm64 原生（`osacompile` 真 `.app` → 打包 → Install `.command`）。Linux / Windows / Wine 三个 job 都用 `packager/tests/mock_reims.c` 跑完整 mock 自动启动流程并验证 `payload delivered`；最新 run 与日志见 GitHub Actions。
 - 诚实边界：Windows 版使用上游 Reims 预编译 QEMU（不含本仓库 `apple-m4` 命名 CPU 模型，走 `vmapple` TCG）；GitHub Runner 无 GPU/Vulkan/KVM/WHPX，`doctor` 在 Windows 报 `FAIL vulkan`、在 Linux 报内核/kvm/udmabuf/vulkan 失败（退出码均为 1），未在 CI 上真实启动 macOS 桌面；mock 全流程通过不等于真实 Reims VM 已启动或 `.app` 已在 macOS 客体内运行。真实使用仍需完成一次 Setup Assistant，在 macOS 内打开 `/Volumes/Files` 解压并双击 `Install <name>.command`（或打开 `.dmg`）。
 
