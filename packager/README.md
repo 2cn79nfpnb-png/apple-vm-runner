@@ -9,6 +9,8 @@
 
 > **它不是 Windows 原生转译器**：应用仍运行在 Reims 的 arm64 macOS 虚拟机里（QEMU `vmapple` 机器，Apple Silicon 客体）。在 x86-64 宿主上客体 CPU 走 QEMU TCG，速度较慢；Reims 的图形设备走宿主 Vulkan 半虚拟化 GPU，不按 Apple GPU 指令逐条模拟。
 
+**目标定位**：本工具的主控宿主是 **x86-64 Windows / Linux**，客体是 **arm64 Apple Silicon macOS**（在 x86 上用 QEMU TCG 全系统模拟 arm64 macOS，GPU 经 Reims vGPU 走宿主 Vulkan）。Apple Silicon 真机原生运行 macOS，不需要这套模拟器；ARM Linux 上的 KVM 虚拟化只是上游 Reims 的另一条更快宿主路径，不是本打包器的主目标。传统 “黑苹果”（OpenCore 在 x86 PC 上引导 x86 macOS）是另一条路线，不能运行 arm64 macOS，也不是本项目的实现方式。
+
 ## 静态分析器做什么
 
 `python3 packager/macapp_pack.py analyze <app|dmg>`（纯标准库，Windows / Linux 均可运行）：
