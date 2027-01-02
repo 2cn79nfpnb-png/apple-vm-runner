@@ -1,0 +1,100 @@
+name: reims-runner-probe
+
+# Probe whether GitHub-hosted runners can host a real Reims VM:
+# - windows-latest + Mesa llvmpipe (software Vulkan): does doctor see a usable CPU Vulkan?
+# - macos-15: is HVF exposed, and does doctor see Apple Paravirtual Metal via Reims' macOS bundle?
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-llvmpipe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Disk and GPU baseline
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
+          Test-Path C:\Windows\System32\vulkan-1.dll
+
+      - name: Download Reims Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/reims-win | Out-Null
+          curl.exe -fL --retry 3 -o build/reims-win/reims.zip "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-windows-x86_64.zip"
+          Expand-Archive -Path build/reims-win/reims.zip -DestinationPath build/reims-win -Force
+          $ctl = Get-ChildItem build/reims-win -Recurse -Filter reims-ctl.exe | Select-Object -First 1
+          "REIMS_CTL=$($ctl.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Baseline doctor (no software Vulkan)
+        shell: pwsh
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          & $ctl doctor *>&1 | Tee-Object -FilePath build/doctor-baseline.log
+          "baseline doctor exit=$LASTEXITCODE" | Tee-Object -FilePath build/doctor-baseline.log -Append
+
+      - name: Install Mesa llvmpipe (MSVC build)
+        shell: pwsh
+        run: |
+          curl.exe -fL --retry 3 -o build/mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z"
+          & 'C:\Program Files\7-Zip\7z.exe' x build/mesa.7z -obuild/mesa -y | Select-Object -Last 5
+          Get-ChildItem build/mesa -Recurse -Filter '*lvp*' | Select-Object FullName
+          Get-ChildItem build/mesa -Recurse -Filter 'vulkan-1.dll' | Select-Object FullName
+
+      - name: Doctor with llvmpipe Vulkan
+        shell: pwsh
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $icd = Get-ChildItem build/mesa -Recurse -Filter 'lvp_icd.x86_64.json' | Select-Object -First 1
+          if (-not $icd) { throw 'lvp_icd.x86_64.json not found' }
+          $env:VK_DRIVER_FILES = $icd.FullName
+          $env:VK_ICD_FILENAMES = $icd.FullName
+          $env:PATH = ($icd.DirectoryName + ';' + $env:PATH)
+          & $ctl gpus *>&1 | Tee-Object -FilePath build/doctor-llvmpipe.log
+          & $ctl doctor *>&1 | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
+          "llvmpipe doctor exit=$LASTEXITCODE" | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
+          Get-ChildItem build/mesa -Recurse -Include 'vulkan_lvp.dll','vulkan-1.dll' | ForEach-Object { $_.FullName } | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
+
+  macos-metal:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Host virtualization and GPU info
+        run: |
+          sw_vers
+          uname -a
+          sysctl -n machdep.cpu.brand_string hw.model hw.ncpu hw.memsize 2>/dev/null || true
+          echo "kern.hv_support=$(sysctl -n kern.hv_support 2>/dev/null || echo N/A)"
+          echo "hv_vmm_present=$(sysctl -n hv_vmm_present 2>/dev/null || echo N/A)"
+          system_profiler SPDisplaysDataType 2>&1 | head -40 || true
+          df -h / | tail -1
+
+      - name: Download Reims macOS arm64 bundle
+        run: |
+          mkdir -p build/reims-mac
+          curl -fL --retry 3 -o build/reims-mac/reims.tar.gz "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-macos-arm64.tar.gz"
+          tar -xzf build/reims-mac/reims.tar.gz -C build/reims-mac
+          find build/reims-mac -maxdepth 3 -type f | head -40
+          CTL=$(find build/reims-mac -type f -name reims-ctl | head -1)
+          echo "REIMS_CTL=$CTL" >> "$GITHUB_ENV"
+          "$CTL" --version
+
+      - name: Run Reims doctor on macOS runner
+        run: |
+          set +e
+          "$REIMS_CTL" doctor 2>&1 | tee build/doctor-macos.log
+          echo "doctor exit=${PIPESTATUS[0]}" | tee -a build/doctor-macos.log
+          exit 0
+
+      - name: Upload probe logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-runner-probe-logs
+          path: |
+            build/doctor-*.log
+          if-no-files-found: warn
