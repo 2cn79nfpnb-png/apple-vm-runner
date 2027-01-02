@@ -1,0 +1,61 @@
+name: reims-softgpu-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows-llvmpipe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Setup Reims + Mesa
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/reims-win, build/mesa | Out-Null
+          curl.exe -fsSL --retry 3 -o build/reims-win/reims.zip "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-windows-x86_64.zip"
+          Expand-Archive -Path build/reims-win/reims.zip -DestinationPath build/reims-win -Force
+          $ctl = Get-ChildItem build/reims-win -Recurse -Filter reims-ctl.exe | Select-Object -First 1
+          "REIMS_CTL=$($ctl.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          curl.exe -fsSL --retry 3 -o build/mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z"
+          & 'C:\Program Files\7-Zip\7z.exe' x build/mesa.7z -obuild/mesa -y | Select-Object -Last 3
+          Get-Item C:\Windows\System32\vulkan-1.dll | Select-Object FullName,Length,LastWriteTime,VersionInfo | Format-List
+          Get-Content build/mesa/x64/lvp_icd.x86_64.json
+
+      - name: Doctor from mesa dir
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $x64 = (Resolve-Path build/mesa/x64).Path
+          $env:VK_DRIVER_FILES = Join-Path $x64 'lvp_icd.x86_64.json'
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          $env:PATH = "$x64;$env:PATH"
+          $env:VK_LOADER_DEBUG = 'error,warn,driver'
+          Push-Location $x64
+          & $ctl doctor *> "$env:GITHUB_WORKSPACE/build/doctor-from-mesa-dir.log"
+          "exit=$LASTEXITCODE" | Add-Content "$env:GITHUB_WORKSPACE/build/doctor-from-mesa-dir.log"
+          Pop-Location
+          Get-Content build/doctor-from-mesa-dir.log | Select-String -Pattern 'vulkan|VK_|lvp|llvmpipe|driver|error' -CaseSensitive:$false | Select-Object -Last 40
+
+      - name: Doctor with ICD copied next to reims-ctl
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $bindir = Split-Path $ctl
+          Copy-Item build/mesa/x64/lvp_icd.x86_64.json, build/mesa/x64/vulkan_lvp.dll $bindir -Force
+          $env:VK_DRIVER_FILES = Join-Path $bindir 'lvp_icd.x86_64.json'
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          $env:PATH = "$bindir;$env:PATH"
+          $env:VK_LOADER_DEBUG = 'all'
+          & $ctl doctor *> build/doctor-bindir.log
+          "exit=$LASTEXITCODE" | Add-Content build/doctor-bindir.log
+          Get-Content build/doctor-bindir.log | Select-String -Pattern 'vulkan|VK_|lvp|llvmpipe|driver|error|search' -CaseSensitive:$false | Select-Object -Last 60
+
+      - name: Upload probe logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-softgpu-probe-logs
+          path: build/doctor-*.log
+          if-no-files-found: warn
