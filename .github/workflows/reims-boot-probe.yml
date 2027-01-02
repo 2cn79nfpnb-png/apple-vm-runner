@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 350
     steps:
-      - name: Prepare Reims, Mesa llvmpipe, and D: drive dirs
+      - name: Prepare Reims, Mesa llvmpipe, and D drive dirs
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
