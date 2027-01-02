@@ -1,0 +1,169 @@
+name: reims-boot-desktop
+
+# Longer real arm64 macOS boot on a hosted Windows runner with Mesa llvmpipe, collecting
+# screenshots every minute in three chunks so evidence is visible while the job runs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Prepare Reims, Mesa llvmpipe, and D drive dirs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force D:\temp, D:\reims-win, D:\mesa, D:\reims-config, D:\reims-data, D:\reims-vm, D:\reims-shots | Out-Null
+          $env:TEMP = 'D:\temp'; $env:TMP = 'D:\temp'
+          curl.exe -fsSL --retry 3 -o D:\reims-win\reims.zip "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-windows-x86_64.zip"
+          Expand-Archive -Path D:\reims-win\reims.zip -DestinationPath D:\reims-win -Force
+          $ctl = Get-ChildItem D:\reims-win -Recurse -Filter reims-ctl.exe | Select-Object -First 1
+          curl.exe -fsSL --retry 3 -o D:\mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z"
+          & 'C:\Program Files\7-Zip\7z.exe' x D:\mesa.7z -oD:\mesa -y | Select-Object -Last 2
+          $icd = (Resolve-Path D:\mesa\x64\lvp_icd.x86_64.json).Path
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
+          @(
+            "REIMS_CTL=$($ctl.FullName)",
+            "REIMS_CTL_DATA_DIR=D:\reims-data",
+            "REIMS_CTL_CONFIG_DIR=D:\reims-config",
+            "PATH=D:\mesa\x64;$env:PATH",
+            "TEMP=D:\temp",
+            "TMP=D:\temp"
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          & $ctl __vulkan-probe *> D:\reims-shots\vulkan-probe.log
+          Get-Content D:\reims-shots\vulkan-probe.log | Select-Object -Last 5
+
+      - name: Create arm64 macOS VM from latest IPSW
+        shell: pwsh
+        timeout-minutes: 40
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          & $ctl doctor 2>&1 | Tee-Object -FilePath D:\reims-shots\doctor.log
+          & $ctl create mac --ipsw latest --dir D:\reims-vm\mac --cpus 4 --memory 8G --disk-size 64G --resolution 1280x800 --logs 2>&1 | Tee-Object -FilePath D:\reims-shots\create.log
+          Write-Output "create exit=$LASTEXITCODE"
+          & $ctl list --json 2>&1 | Tee-Object -FilePath D:\reims-shots\list-after-create.json
+          exit 0
+
+      - name: Start VM headless
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          & $ctl list --json *> D:\reims-shots\list-before-start.json
+          $txt = Get-Content D:\reims-shots\list-before-start.json -Raw
+          if ($txt -notmatch '"name"\s*:\s*"mac"') { Write-Output 'VM not created'; exit 0 }
+          $p = Start-Process -FilePath $ctl -ArgumentList @('start','mac','--headless') -RedirectStandardOutput 'D:\reims-shots\start.out.log' -RedirectStandardError 'D:\reims-shots\start.err.log' -PassThru -WindowStyle Hidden
+          "start pid=$($p.Id)" | Out-File -Encoding utf8 D:\reims-shots\start.pid.txt
+          Start-Sleep -Seconds 15
+          & $ctl list --json *> D:\reims-shots\list-after-start.json
+          Get-Content D:\reims-shots\list-after-start.json
+          exit 0
+
+      - name: Poll screenshots 0-7 min
+        shell: pwsh
+        continue-on-error: true
+        env:
+          POLL_BASE: '0'
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $base = [int]$env:POLL_BASE
+          for ($j = 0; $j -lt 8; $j++) {
+            Start-Sleep -Seconds 60
+            $stamp = '{0:d3}' -f ($base + $j)
+            & $ctl list --json *> "D:\reims-shots\list-$stamp.json"
+            & $ctl screenshot mac -o "D:\reims-shots\shot-$stamp.png" *> "D:\reims-shots\shot-$stamp.txt"
+            Copy-Item D:\reims-shots\start.out.log "D:\reims-shots\start.out.$stamp.log" -ErrorAction SilentlyContinue
+            Copy-Item D:\reims-shots\start.err.log "D:\reims-shots\start.err.$stamp.log" -ErrorAction SilentlyContinue
+            Write-Output "done $stamp"
+          }
+          exit 0
+      - name: Upload evidence chunk 1
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-desktop-evidence-1
+          path: D:\reims-shots\*
+          if-no-files-found: warn
+
+      - name: Poll screenshots 8-15 min
+        shell: pwsh
+        continue-on-error: true
+        env:
+          POLL_BASE: '8'
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $base = [int]$env:POLL_BASE
+          for ($j = 0; $j -lt 8; $j++) {
+            Start-Sleep -Seconds 60
+            $stamp = '{0:d3}' -f ($base + $j)
+            & $ctl list --json *> "D:\reims-shots\list-$stamp.json"
+            & $ctl screenshot mac -o "D:\reims-shots\shot-$stamp.png" *> "D:\reims-shots\shot-$stamp.txt"
+            Copy-Item D:\reims-shots\start.out.log "D:\reims-shots\start.out.$stamp.log" -ErrorAction SilentlyContinue
+            Write-Output "done $stamp"
+          }
+          exit 0
+      - name: Upload evidence chunk 2
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-desktop-evidence-2
+          path: D:\reims-shots\*
+          if-no-files-found: warn
+
+      - name: Poll screenshots 16-23 min
+        shell: pwsh
+        continue-on-error: true
+        env:
+          POLL_BASE: '16'
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $base = [int]$env:POLL_BASE
+          for ($j = 0; $j -lt 8; $j++) {
+            Start-Sleep -Seconds 60
+            $stamp = '{0:d3}' -f ($base + $j)
+            & $ctl list --json *> "D:\reims-shots\list-$stamp.json"
+            & $ctl screenshot mac -o "D:\reims-shots\shot-$stamp.png" *> "D:\reims-shots\shot-$stamp.txt"
+            Copy-Item D:\reims-shots\start.out.log "D:\reims-shots\start.out.$stamp.log" -ErrorAction SilentlyContinue
+            Write-Output "done $stamp"
+          }
+          exit 0
+      - name: Upload evidence chunk 3
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-desktop-evidence-3
+          path: D:\reims-shots\*
+          if-no-files-found: warn
+
+      - name: Stop VM and gather final logs
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          if (Test-Path $ctl) {
+            & $ctl stop mac --yes *> D:\reims-shots\stop.log
+            & $ctl list --json *> D:\reims-shots\list-final.json
+          }
+          Get-ChildItem D:\reims-vm -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '\.(log|json|txt)$'
+          } | ForEach-Object {
+            $rel = $_.FullName.Substring('D:\reims-vm\'.Length) -replace '[\\:]', '_'
+            Copy-Item $_.FullName "D:\reims-shots\vmfile-$rel" -Force
+          }
+          exit 0
+
+      - name: Upload final evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-desktop-evidence-final
+          path: D:\reims-shots\*
+          if-no-files-found: warn
