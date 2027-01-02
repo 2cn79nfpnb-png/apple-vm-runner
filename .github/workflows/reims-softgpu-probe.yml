@@ -21,6 +21,15 @@ jobs:
           Get-Item C:\Windows\System32\vulkan-1.dll | Select-Object FullName,Length,LastWriteTime,VersionInfo | Format-List
           Get-Content build/mesa/x64/lvp_icd.x86_64.json
 
+      - name: Register lavapipe ICD in HKLM Vulkan Drivers
+        shell: pwsh
+        run: |
+          $icd = (Resolve-Path build/mesa/x64/lvp_icd.x86_64.json).Path
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
+          Get-ItemProperty -Path $key | Format-List
+
       - name: Direct Vulkan probe with loader debug
         shell: pwsh
         continue-on-error: true
