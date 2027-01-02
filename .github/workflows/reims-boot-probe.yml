@@ -1,0 +1,118 @@
+name: reims-boot-probe
+
+# Attempt a real arm64 macOS boot on a GitHub-hosted Windows runner using Mesa llvmpipe
+# (software Vulkan) so the project gets an honest end-to-end datapoint without a local GPU.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot-vmapple-arm64:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Prepare Reims, Mesa llvmpipe, and D: drive dirs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force D:\temp, D:\reims-win, D:\mesa, D:\reims-config, D:\reims-data, D:\reims-vm, D:\reims-shots | Out-Null
+          $env:TEMP = 'D:\temp'; $env:TMP = 'D:\temp'
+          curl.exe -fsSL --retry 3 -o D:\reims-win\reims.zip "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-28.5b25cbd/reims-vgpu-2026-12-28.5b25cbd-windows-x86_64.zip"
+          Expand-Archive -Path D:\reims-win\reims.zip -DestinationPath D:\reims-win -Force
+          $ctl = Get-ChildItem D:\reims-win -Recurse -Filter reims-ctl.exe | Select-Object -First 1
+          curl.exe -fsSL --retry 3 -o D:\mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z"
+          & 'C:\Program Files\7-Zip\7z.exe' x D:\mesa.7z -oD:\mesa -y | Select-Object -Last 2
+          $icd = (Resolve-Path D:\mesa\x64\lvp_icd.x86_64.json).Path
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
+          @(
+            "REIMS_CTL=$($ctl.FullName)",
+            "REIMS_CTL_DATA_DIR=D:\reims-data",
+            "REIMS_CTL_CONFIG_DIR=D:\reims-config",
+            "PATH=D:\mesa\x64;$env:PATH",
+            "TEMP=D:\temp",
+            "TMP=D:\temp"
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free
+
+      - name: Create arm64 macOS VM from latest IPSW
+        shell: pwsh
+        timeout-minutes: 100
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          Write-Output "using $ctl"
+          & $ctl doctor 2>&1 | Tee-Object -FilePath D:\reims-shots\doctor.log
+          & $ctl create mac --ipsw latest --dir D:\reims-vm\mac --cpus 8 --memory 8G --disk-size 64G --logs 2>&1 | Tee-Object -FilePath D:\reims-shots\create.log
+          Write-Output "create exit=$LASTEXITCODE"
+          & $ctl list --json 2>&1 | Tee-Object -FilePath D:\reims-shots\list-after-create.json
+          exit 0
+
+      - name: If create succeeded, start headless and collect boot evidence
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          & $ctl list --json *> D:\reims-shots\list-before-start.json
+          if (-not (Select-String -Path D:\reims-shots\list-before-start.json -Pattern '"name"\s*:\s*"mac"' -Quiet)) {
+            Write-Output 'VM "mac" not created; skipping start'
+            exit 0
+          }
+          $out = 'D:\reims-shots\start.out.log'
+          $err = 'D:\reims-shots\start.err.log'
+          $p = Start-Process -FilePath $ctl -ArgumentList @('start','mac','--headless') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
+          "start pid=$($p.Id)" | Out-File -Encoding utf8 D:\reims-shots\start.pid.txt
+          for ($i = 0; $i -lt 150; $i++) {
+            Start-Sleep -Seconds 60
+            $stamp = '{0:d3}' -f $i
+            & $ctl list --json *> "D:\reims-shots\list-$stamp.json"
+            $state = (Get-Content "D:\reims-shots\list-$stamp.json" -Raw) -replace '\s+', ' '
+            Write-Output "[$stamp] $state"
+            & $ctl screenshot mac -o "D:\reims-shots\shot-$stamp.png" *> "D:\reims-shots\shot-$stamp.txt"
+            $hasLog = Test-Path 'D:\reims-vm\mac\logs'
+            if ($hasLog) {
+              Get-ChildItem 'D:\reims-vm\mac\logs' -File | ForEach-Object {
+                Copy-Item $_.FullName "D:\reims-shots\vm-$($_.Name)" -Force
+              }
+            }
+            if (Test-Path $out) { Copy-Item $out D:\reims-shots\start.out.log -Force }
+            if (Test-Path $err) { Copy-Item $err D:\reims-shots\start.err.log -Force }
+            if ($i -ge 5 -and (Select-String -Path "D:\reims-shots\shot-$stamp.txt" -Pattern 'error|not running|refused' -Quiet)) {
+              # keep polling; a screenshot can fail during first boot while QEMU restarts
+            }
+            if ($i -ge 20 -and (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue))) {
+              $stateHasRunning = $state -match '"state":\s*"running"'
+              if (-not $stateHasRunning) { Write-Output "start process ended; last state: $state" }
+            }
+            if ($i -ge 119) { break }
+          }
+        timeout-minutes: 170
+
+      - name: Stop VM and gather logs
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          if (Test-Path $ctl) {
+            & $ctl stop mac --yes *> D:\reims-shots\stop.log
+            & $ctl list --json *> D:\reims-shots\list-final.json
+          }
+          Get-ChildItem D:\reims-vm -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '\.(log|json|txt)$'
+          } | ForEach-Object {
+            $rel = $_.FullName.Substring('D:\reims-vm\'.Length) -replace '[\\:]', '_'
+            Copy-Item $_.FullName "D:\reims-shots\vmfile-$rel" -Force
+          }
+          Get-ChildItem D:\reims-shots -File | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: Upload boot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-boot-probe-evidence
+          path: D:\reims-shots\*
+          if-no-files-found: warn
