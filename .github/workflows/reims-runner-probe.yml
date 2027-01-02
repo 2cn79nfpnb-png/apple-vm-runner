@@ -32,10 +32,13 @@ jobs:
 
       - name: Baseline doctor (no software Vulkan)
         shell: pwsh
+        continue-on-error: true
         run: |
           $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
-          & $ctl doctor *>&1 | Tee-Object -FilePath build/doctor-baseline.log
-          "baseline doctor exit=$LASTEXITCODE" | Tee-Object -FilePath build/doctor-baseline.log -Append
+          & $ctl doctor *> build/doctor-baseline.log
+          $code = $LASTEXITCODE
+          Get-Content build/doctor-baseline.log
+          Add-Content build/doctor-baseline.log "baseline doctor exit=$code"
 
       - name: Install Mesa llvmpipe (MSVC build)
         shell: pwsh
@@ -47,6 +50,7 @@ jobs:
 
       - name: Doctor with llvmpipe Vulkan
         shell: pwsh
+        continue-on-error: true
         run: |
           $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
           $icd = Get-ChildItem build/mesa -Recurse -Filter 'lvp_icd.x86_64.json' | Select-Object -First 1
@@ -54,10 +58,11 @@ jobs:
           $env:VK_DRIVER_FILES = $icd.FullName
           $env:VK_ICD_FILENAMES = $icd.FullName
           $env:PATH = ($icd.DirectoryName + ';' + $env:PATH)
-          & $ctl gpus *>&1 | Tee-Object -FilePath build/doctor-llvmpipe.log
-          & $ctl doctor *>&1 | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
-          "llvmpipe doctor exit=$LASTEXITCODE" | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
-          Get-ChildItem build/mesa -Recurse -Include 'vulkan_lvp.dll','vulkan-1.dll' | ForEach-Object { $_.FullName } | Tee-Object -FilePath build/doctor-llvmpipe.log -Append
+          & $ctl doctor *> build/doctor-llvmpipe.log
+          $code = $LASTEXITCODE
+          Get-Content build/doctor-llvmpipe.log
+          Add-Content build/doctor-llvmpipe.log "llvmpipe doctor exit=$code"
+          Get-ChildItem build/mesa -Recurse -Include 'vulkan_lvp.dll','vulkan-1.dll' | ForEach-Object { $_.FullName } | Add-Content build/doctor-llvmpipe.log
 
   macos-metal:
     runs-on: macos-15
