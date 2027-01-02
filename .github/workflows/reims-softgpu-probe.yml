@@ -21,6 +21,22 @@ jobs:
           Get-Item C:\Windows\System32\vulkan-1.dll | Select-Object FullName,Length,LastWriteTime,VersionInfo | Format-List
           Get-Content build/mesa/x64/lvp_icd.x86_64.json
 
+      - name: Direct Vulkan probe with loader debug
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ctl = ($env:REIMS_CTL -replace '^REIMS_CTL=', '')
+          $x64 = (Resolve-Path build/mesa/x64).Path
+          $env:VK_DRIVER_FILES = Join-Path $x64 'lvp_icd.x86_64.json'
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          $env:PATH = "$x64;$env:PATH"
+          $env:VK_LOADER_DEBUG = 'all'
+          Push-Location $x64
+          & $ctl __vulkan-probe *> "$env:GITHUB_WORKSPACE/build/vulkan-probe.log"
+          "exit=$LASTEXITCODE" | Add-Content "$env:GITHUB_WORKSPACE/build/vulkan-probe.log"
+          Pop-Location
+          Get-Content build/vulkan-probe.log | Select-Object -Last 120
+
       - name: Doctor from mesa dir
         shell: pwsh
         continue-on-error: true
@@ -57,5 +73,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: reims-softgpu-probe-logs
-          path: build/doctor-*.log
+          path: build/*.log
           if-no-files-found: warn
