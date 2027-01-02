@@ -65,7 +65,7 @@ jobs:
           $err = 'D:\reims-shots\start.err.log'
           $p = Start-Process -FilePath $ctl -ArgumentList @('start','mac','--headless') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
           "start pid=$($p.Id)" | Out-File -Encoding utf8 D:\reims-shots\start.pid.txt
-          for ($i = 0; $i -lt 150; $i++) {
+          for ($i = 0; $i -lt 12; $i++) {
             Start-Sleep -Seconds 60
             $stamp = '{0:d3}' -f $i
             & $ctl list --json *> "D:\reims-shots\list-$stamp.json"
@@ -87,9 +87,8 @@ jobs:
               $stateHasRunning = $state -match '"state":\s*"running"'
               if (-not $stateHasRunning) { Write-Output "start process ended; last state: $state" }
             }
-            if ($i -ge 119) { break }
           }
-        timeout-minutes: 170
+        timeout-minutes: 20
 
       - name: Stop VM and gather logs
         if: always()
